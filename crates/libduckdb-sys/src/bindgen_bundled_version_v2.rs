@@ -1826,7 +1826,7 @@ pub struct _duckdb_v2_stats {
 #[doc = " A borrowed opaque handle to the statistics of an expression or a column. A stats callback receives it for the result\n it describes and for each of its arguments; it is valid only for the duration of that callback.\n\n The statistics of an argument are read-only, and the setters fail on them. The statistics of the result start out\n unknown, with every kind of value possible, and the callback narrows them through the setters. A callback that leaves\n the result unchanged tells the engine nothing."]
 pub type duckdb_v2_stats_handle = *mut _duckdb_v2_stats;
 unsafe extern "C" {
-    #[doc = " Returns whether the values described can include NULL.\n\n False guarantees that every value is non-NULL.\n\n history:\n - stable: v2.0.0\n\n @param stats The statistics to read.\n @param out Receives true if a value can be NULL, false if none can.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Returns whether the values described can include NULL.\n\n False guarantees that every value is non-NULL.\n\n history:\n - unstable: v2.0.0\n\n @param stats The statistics to read.\n @param out Receives true if a value can be NULL, false if none can.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_stats_can_have_null(
         stats: duckdb_v2_stats_handle,
         out: *mut bool,
@@ -1834,7 +1834,7 @@ unsafe extern "C" {
     ) -> DUCKDB_V2_ERROR;
 }
 unsafe extern "C" {
-    #[doc = " Returns whether the values described can include a valid, non-NULL value.\n\n False guarantees that every value is NULL. When both this and `duckdb_v2_stats_can_have_null()` are false, there are\n no values at all.\n\n history:\n - stable: v2.0.0\n\n @param stats The statistics to read.\n @param out Receives true if a value can be non-NULL, false if none can.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Returns whether the values described can include a valid, non-NULL value.\n\n False guarantees that every value is NULL. When both this and `duckdb_v2_stats_can_have_null()` are false, there are\n no values at all.\n\n history:\n - unstable: v2.0.0\n\n @param stats The statistics to read.\n @param out Receives true if a value can be non-NULL, false if none can.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_stats_can_have_valid(
         stats: duckdb_v2_stats_handle,
         out: *mut bool,
@@ -1842,7 +1842,7 @@ unsafe extern "C" {
     ) -> DUCKDB_V2_ERROR;
 }
 unsafe extern "C" {
-    #[doc = " Sets whether the values described can include NULL.\n\n Setting false is a guarantee the engine relies on: a NULL among the values then produces wrong query results. Setting\n true is always safe. Fails with `ERROR_INPUT_INVALID` on read-only statistics, such as those of an argument.\n\n history:\n - stable: v2.0.0\n\n @param stats The statistics to modify.\n @param value True if a value can be NULL, false if none can.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Sets whether the values described can include NULL.\n\n Setting false is a guarantee the engine relies on: a NULL among the values then produces wrong query results. Setting\n true is always safe. Fails with `ERROR_INPUT_INVALID` on read-only statistics, such as those of an argument.\n\n history:\n - unstable: v2.0.0\n\n @param stats The statistics to modify.\n @param value True if a value can be NULL, false if none can.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_stats_set_can_have_null(
         stats: duckdb_v2_stats_handle,
         value: bool,
@@ -1850,7 +1850,7 @@ unsafe extern "C" {
     ) -> DUCKDB_V2_ERROR;
 }
 unsafe extern "C" {
-    #[doc = " Sets whether the values described can include a valid, non-NULL value.\n\n Setting false is a guarantee the engine relies on: a non-NULL value among the values then produces wrong query\n results. Setting true is always safe. Fails with `ERROR_INPUT_INVALID` on read-only statistics, such as those of an\n argument.\n\n history:\n - stable: v2.0.0\n\n @param stats The statistics to modify.\n @param value True if a value can be non-NULL, false if none can.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Sets whether the values described can include a valid, non-NULL value.\n\n Setting false is a guarantee the engine relies on: a non-NULL value among the values then produces wrong query\n results. Setting true is always safe. Fails with `ERROR_INPUT_INVALID` on read-only statistics, such as those of an\n argument.\n\n history:\n - unstable: v2.0.0\n\n @param stats The statistics to modify.\n @param value True if a value can be non-NULL, false if none can.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_stats_set_can_have_valid(
         stats: duckdb_v2_stats_handle,
         value: bool,
@@ -2136,7 +2136,7 @@ unsafe extern "C" {
     ) -> DUCKDB_V2_ERROR;
 }
 unsafe extern "C" {
-    #[doc = " Sets the optional stats callback of the aggregate function.\n\n The stats callback is invoked during query optimization for each call site of the function, after it has been bound.\n Through its `duckdb_v2_aggregate_function_stats_info_handle` it reads the statistics of the arguments and narrows the\n statistics of the result, which the engine then uses to simplify the query. A function without a stats callback gives\n the engine no statistics for its result.\n\n history:\n - stable: v2.0.0\n\n @param function The function to set the stats callback of.\n @param callback The stats callback to set.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Sets the optional stats callback of the aggregate function.\n\n The stats callback is invoked during query optimization for each call site of the function, after it has been bound.\n Through its `duckdb_v2_aggregate_function_stats_info_handle` it reads the statistics of the arguments and narrows the\n statistics of the result, which the engine then uses to simplify the query. A function without a stats callback gives\n the engine no statistics for its result.\n\n history:\n - unstable: v2.0.0\n\n @param function The function to set the stats callback of.\n @param callback The stats callback to set.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_aggregate_function_set_stats_callback(
         function: duckdb_v2_aggregate_function_handle,
         callback: duckdb_v2_aggregate_function_stats_callback_fn,
@@ -2380,7 +2380,7 @@ unsafe extern "C" {
     ) -> DUCKDB_V2_ERROR;
 }
 unsafe extern "C" {
-    #[doc = " Retrieves the user data set via `duckdb_v2_aggregate_function_set_user_data()`.\n\n history:\n - stable: v2.0.0\n\n @param info The stats info handle.\n @param data Receives the user data pointer, or null if none was set.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Retrieves the user data set via `duckdb_v2_aggregate_function_set_user_data()`.\n\n history:\n - unstable: v2.0.0\n\n @param info The stats info handle.\n @param data Receives the user data pointer, or null if none was set.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_aggregate_function_stats_get_user_data(
         info: duckdb_v2_aggregate_function_stats_info_handle,
         data: *mut *mut ::std::os::raw::c_void,
@@ -2388,7 +2388,7 @@ unsafe extern "C" {
     ) -> DUCKDB_V2_ERROR;
 }
 unsafe extern "C" {
-    #[doc = " Retrieves the bind data set by the function's bind callback.\n\n history:\n - stable: v2.0.0\n\n @param info The stats info handle.\n @param data Receives the bind data pointer, or null if none was set.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Retrieves the bind data set by the function's bind callback.\n\n history:\n - unstable: v2.0.0\n\n @param info The stats info handle.\n @param data Receives the bind data pointer, or null if none was set.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_aggregate_function_stats_get_bind_data(
         info: duckdb_v2_aggregate_function_stats_info_handle,
         data: *mut *mut ::std::os::raw::c_void,
@@ -2396,7 +2396,7 @@ unsafe extern "C" {
     ) -> DUCKDB_V2_ERROR;
 }
 unsafe extern "C" {
-    #[doc = " Returns how many arguments the call site has, split into the four parts of the argument list.\n\n The parts and their order are those the bind callback saw through `duckdb_v2_function_bind_get_arg_count()`, and the\n arguments are at the same indices. Valid indices for `duckdb_v2_aggregate_function_stats_get_arg_stats()` are [0, the\n sum of the four counts). Every out-parameter may be NULL, in which case nothing is written to it.\n\n history:\n - stable: v2.0.0\n\n @param info The stats info handle.\n @param positional_fixed Optional. Receives the number of positional-only and standard parameters.\n @param positional_variadic Optional. Receives the number of arguments `*args` received, 0 when the signature has\n none.\n @param named_fixed Optional. Receives the number of named-only parameters.\n @param named_variadic Optional. Receives the number of arguments `**kwargs` received, 0 when the signature has none.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Returns how many arguments the call site has, split into the four parts of the argument list.\n\n The parts and their order are those the bind callback saw through `duckdb_v2_function_bind_get_arg_count()`, and the\n arguments are at the same indices. Valid indices for `duckdb_v2_aggregate_function_stats_get_arg_stats()` are [0, the\n sum of the four counts). Every out-parameter may be NULL, in which case nothing is written to it.\n\n history:\n - unstable: v2.0.0\n\n @param info The stats info handle.\n @param positional_fixed Optional. Receives the number of positional-only and standard parameters.\n @param positional_variadic Optional. Receives the number of arguments `*args` received, 0 when the signature has\n none.\n @param named_fixed Optional. Receives the number of named-only parameters.\n @param named_variadic Optional. Receives the number of arguments `**kwargs` received, 0 when the signature has none.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_aggregate_function_stats_get_arg_count(
         info: duckdb_v2_aggregate_function_stats_info_handle,
         positional_fixed: *mut idx_t,
@@ -2407,7 +2407,7 @@ unsafe extern "C" {
     ) -> DUCKDB_V2_ERROR;
 }
 unsafe extern "C" {
-    #[doc = " Retrieves the statistics of the argument at the given index.\n\n The index is the one the bind callback used for the argument. The statistics are read-only. Fails if the index is out\n of bounds. Borrowed; valid only for the duration of the callback.\n\n history:\n - stable: v2.0.0\n\n @param info The stats info handle.\n @param index The index of the argument.\n @param stats Receives the borrowed, read-only statistics of the argument.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Retrieves the statistics of the argument at the given index.\n\n The index is the one the bind callback used for the argument. The statistics are read-only. Fails if the index is out\n of bounds. Borrowed; valid only for the duration of the callback.\n\n history:\n - unstable: v2.0.0\n\n @param info The stats info handle.\n @param index The index of the argument.\n @param stats Receives the borrowed, read-only statistics of the argument.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_aggregate_function_stats_get_arg_stats(
         info: duckdb_v2_aggregate_function_stats_info_handle,
         index: idx_t,
@@ -2416,7 +2416,7 @@ unsafe extern "C" {
     ) -> DUCKDB_V2_ERROR;
 }
 unsafe extern "C" {
-    #[doc = " Retrieves the statistics of the call site's result, for the callback to narrow.\n\n The statistics start out unknown, with every kind of value possible. They describe every result the aggregate\n produces, including the result of a group with no input rows, such as an ungrouped aggregate over an empty table.\n Borrowed; valid only for the duration of the callback.\n\n history:\n - stable: v2.0.0\n\n @param info The stats info handle.\n @param stats Receives the borrowed, writable statistics of the call site's result.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Retrieves the statistics of the call site's result, for the callback to narrow.\n\n The statistics start out unknown, with every kind of value possible. They describe every result the aggregate\n produces, including the result of a group with no input rows, such as an ungrouped aggregate over an empty table.\n Borrowed; valid only for the duration of the callback.\n\n history:\n - unstable: v2.0.0\n\n @param info The stats info handle.\n @param stats Receives the borrowed, writable statistics of the call site's result.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_aggregate_function_stats_get_result_stats(
         info: duckdb_v2_aggregate_function_stats_info_handle,
         stats: *mut duckdb_v2_stats_handle,
@@ -2460,7 +2460,7 @@ pub struct _duckdb_v2_column_description {
 #[doc = " An owned snapshot of one column of a described table: its name, type, and catalog facts. Obtain with\n `duckdb_v2_table_description_get_column()`, read with `duckdb_v2_column_description_get_name()`,\n `duckdb_v2_column_description_get_type()`, `duckdb_v2_column_description_has_default()` and\n `duckdb_v2_column_description_has_generated()`, and destroy with `duckdb_v2_column_description_destroy()`."]
 pub type duckdb_v2_column_description_handle = *mut _duckdb_v2_column_description;
 unsafe extern "C" {
-    #[doc = " Resolves a table name and snapshots its description.\n\n Resolves name in the connection's catalogs and returns an owned description of the table it names. name may be\n partial: an unqualified or schema-qualified name resolves through the connection's search path, exactly as the same\n name resolves in SQL. A two-part name tries the first part as a schema and as an attached database, as SQL does, and\n is rejected when both readings exist. A name that resolves to nothing is rejected with the engine's missing-table\n error. A name that resolves to a view is rejected with the same error: a description snapshots a base table, and a\n view is not one, so it is reported as a table that does not exist.\n\n history:\n - unstable: v2.0.0\n\n @param conn The connection whose catalogs and search path resolve the name.\n @param name The possibly partial table name to resolve. Borrowed for the call only.\n @param desc On success, receives the owned description. Destroy via `duckdb_v2_table_description_destroy()`.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Resolves a table name and snapshots its description.\n\n Resolves name in the connection's catalogs and returns an owned description of the table it names. name may be\n partial: an unqualified or schema-qualified name resolves through the connection's search path, exactly as the same\n name resolves in SQL. A two-part name tries the first part as a schema and as an attached database, as SQL does, and\n is rejected when both readings exist. A name that resolves to nothing is rejected with the engine's missing-table\n error; a name that resolves to a view is rejected with the engine's not-a-table error, since a description snapshots\n a base table.\n\n history:\n - unstable: v2.0.0\n\n @param conn The connection whose catalogs and search path resolve the name.\n @param name The possibly partial table name to resolve. Borrowed for the call only.\n @param desc On success, receives the owned description. Destroy via `duckdb_v2_table_description_destroy()`.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_connection_describe_table(
         conn: duckdb_v2_connection_handle,
         name: duckdb_v2_qname_handle,
@@ -4523,7 +4523,7 @@ unsafe extern "C" {
     ) -> DUCKDB_V2_ERROR;
 }
 unsafe extern "C" {
-    #[doc = " Sets the optional stats callback of the scalar function.\n\n The stats callback is invoked during query optimization for each call site of the function, after it has been bound.\n Through its `duckdb_v2_scalar_function_stats_info_handle` it reads the statistics of the arguments and narrows the\n statistics of the result, which the engine then uses to simplify the query. A function without a stats callback gives\n the engine no statistics for its result.\n\n history:\n - stable: v2.0.0\n\n @param function The function to set the stats callback of.\n @param callback The stats callback to set.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Sets the optional stats callback of the scalar function.\n\n The stats callback is invoked during query optimization for each call site of the function, after it has been bound.\n Through its `duckdb_v2_scalar_function_stats_info_handle` it reads the statistics of the arguments and narrows the\n statistics of the result, which the engine then uses to simplify the query. A function without a stats callback gives\n the engine no statistics for its result.\n\n history:\n - unstable: v2.0.0\n\n @param function The function to set the stats callback of.\n @param callback The stats callback to set.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_scalar_function_set_stats_callback(
         function: duckdb_v2_scalar_function_handle,
         callback: duckdb_v2_scalar_function_stats_callback_fn,
@@ -4631,7 +4631,7 @@ unsafe extern "C" {
     ) -> DUCKDB_V2_ERROR;
 }
 unsafe extern "C" {
-    #[doc = " Retrieves the user data set via `duckdb_v2_scalar_function_set_user_data()`.\n\n history:\n - stable: v2.0.0\n\n @param info The stats info handle.\n @param data Receives the user data pointer, or null if none was set.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Retrieves the user data set via `duckdb_v2_scalar_function_set_user_data()`.\n\n history:\n - unstable: v2.0.0\n\n @param info The stats info handle.\n @param data Receives the user data pointer, or null if none was set.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_scalar_function_stats_get_user_data(
         info: duckdb_v2_scalar_function_stats_info_handle,
         data: *mut *mut ::std::os::raw::c_void,
@@ -4639,7 +4639,7 @@ unsafe extern "C" {
     ) -> DUCKDB_V2_ERROR;
 }
 unsafe extern "C" {
-    #[doc = " Retrieves the bind data set by the function's bind callback.\n\n history:\n - stable: v2.0.0\n\n @param info The stats info handle.\n @param data Receives the bind data pointer, or null if none was set.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Retrieves the bind data set by the function's bind callback.\n\n history:\n - unstable: v2.0.0\n\n @param info The stats info handle.\n @param data Receives the bind data pointer, or null if none was set.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_scalar_function_stats_get_bind_data(
         info: duckdb_v2_scalar_function_stats_info_handle,
         data: *mut *mut ::std::os::raw::c_void,
@@ -4647,7 +4647,7 @@ unsafe extern "C" {
     ) -> DUCKDB_V2_ERROR;
 }
 unsafe extern "C" {
-    #[doc = " Returns how many arguments the call site has, split into the four parts of the argument list.\n\n The parts and their order are those the bind callback saw through `duckdb_v2_function_bind_get_arg_count()`, and the\n arguments are at the same indices. Valid indices for `duckdb_v2_scalar_function_stats_get_arg_stats()` are [0, the\n sum of the four counts). Every out-parameter may be NULL, in which case nothing is written to it.\n\n history:\n - stable: v2.0.0\n\n @param info The stats info handle.\n @param positional_fixed Optional. Receives the number of positional-only and standard parameters.\n @param positional_variadic Optional. Receives the number of arguments `*args` received, 0 when the signature has\n none.\n @param named_fixed Optional. Receives the number of named-only parameters.\n @param named_variadic Optional. Receives the number of arguments `**kwargs` received, 0 when the signature has none.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Returns how many arguments the call site has, split into the four parts of the argument list.\n\n The parts and their order are those the bind callback saw through `duckdb_v2_function_bind_get_arg_count()`, and the\n arguments are at the same indices. Valid indices for `duckdb_v2_scalar_function_stats_get_arg_stats()` are [0, the\n sum of the four counts). Every out-parameter may be NULL, in which case nothing is written to it.\n\n history:\n - unstable: v2.0.0\n\n @param info The stats info handle.\n @param positional_fixed Optional. Receives the number of positional-only and standard parameters.\n @param positional_variadic Optional. Receives the number of arguments `*args` received, 0 when the signature has\n none.\n @param named_fixed Optional. Receives the number of named-only parameters.\n @param named_variadic Optional. Receives the number of arguments `**kwargs` received, 0 when the signature has none.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_scalar_function_stats_get_arg_count(
         info: duckdb_v2_scalar_function_stats_info_handle,
         positional_fixed: *mut idx_t,
@@ -4658,7 +4658,7 @@ unsafe extern "C" {
     ) -> DUCKDB_V2_ERROR;
 }
 unsafe extern "C" {
-    #[doc = " Retrieves the statistics of the argument at the given index.\n\n The index is the one the bind callback used for the argument. The statistics are read-only. Fails if the index is out\n of bounds. Borrowed; valid only for the duration of the callback.\n\n history:\n - stable: v2.0.0\n\n @param info The stats info handle.\n @param index The index of the argument.\n @param stats Receives the borrowed, read-only statistics of the argument.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Retrieves the statistics of the argument at the given index.\n\n The index is the one the bind callback used for the argument. The statistics are read-only. Fails if the index is out\n of bounds. Borrowed; valid only for the duration of the callback.\n\n history:\n - unstable: v2.0.0\n\n @param info The stats info handle.\n @param index The index of the argument.\n @param stats Receives the borrowed, read-only statistics of the argument.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_scalar_function_stats_get_arg_stats(
         info: duckdb_v2_scalar_function_stats_info_handle,
         index: idx_t,
@@ -4667,7 +4667,7 @@ unsafe extern "C" {
     ) -> DUCKDB_V2_ERROR;
 }
 unsafe extern "C" {
-    #[doc = " Retrieves the statistics of the call site's result, for the callback to narrow.\n\n The statistics start out unknown, with every kind of value possible. Borrowed; valid only for the duration of the\n callback.\n\n history:\n - stable: v2.0.0\n\n @param info The stats info handle.\n @param stats Receives the borrowed, writable statistics of the call site's result.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Retrieves the statistics of the call site's result, for the callback to narrow.\n\n The statistics start out unknown, with every kind of value possible. Borrowed; valid only for the duration of the\n callback.\n\n history:\n - unstable: v2.0.0\n\n @param info The stats info handle.\n @param stats Receives the borrowed, writable statistics of the call site's result.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_scalar_function_stats_get_result_stats(
         info: duckdb_v2_scalar_function_stats_info_handle,
         stats: *mut duckdb_v2_stats_handle,
@@ -5411,16 +5411,16 @@ pub type duckdb_v2_table_function_claim_batch_callback_fn = ::std::option::Optio
         err: *mut duckdb_v2_error_info_handle,
     ),
 >;
-pub type duckdb_v2_table_function_stats_callback_fn = ::std::option::Option<
+pub type duckdb_v2_table_function_get_bind_info_callback_fn = ::std::option::Option<
     unsafe extern "C" fn(
-        info: duckdb_v2_table_function_stats_info_handle,
+        info: duckdb_v2_table_function_get_bind_info_info_handle,
         context: duckdb_v2_context_handle,
         err: *mut duckdb_v2_error_info_handle,
     ),
 >;
-pub type duckdb_v2_table_function_get_bind_info_callback_fn = ::std::option::Option<
+pub type duckdb_v2_table_function_stats_callback_fn = ::std::option::Option<
     unsafe extern "C" fn(
-        info: duckdb_v2_table_function_get_bind_info_info_handle,
+        info: duckdb_v2_table_function_stats_info_handle,
         context: duckdb_v2_context_handle,
         err: *mut duckdb_v2_error_info_handle,
     ),
@@ -5538,7 +5538,7 @@ unsafe extern "C" {
     ) -> DUCKDB_V2_ERROR;
 }
 unsafe extern "C" {
-    #[doc = " Sets the optional stats callback of the table function.\n\n The stats callback is invoked during query optimization once for each declared column the query reads. Through its\n `duckdb_v2_table_function_stats_info_handle` it narrows the statistics of that column, which the engine then uses to\n simplify the query. A function without a stats callback gives the engine no statistics for its columns.\n\n history:\n - stable: v2.0.0\n\n @param function The function to set the stats callback of.\n @param callback The stats callback to set.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Sets the optional stats callback of the table function.\n\n The stats callback is invoked during query optimization once for each declared column the query reads. Through its\n `duckdb_v2_table_function_stats_info_handle` it narrows the statistics of that column, which the engine then uses to\n simplify the query. A function without a stats callback gives the engine no statistics for its columns.\n\n history:\n - unstable: v2.0.0\n\n @param function The function to set the stats callback of.\n @param callback The stats callback to set.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_table_function_set_stats_callback(
         function: duckdb_v2_table_function_handle,
         callback: duckdb_v2_table_function_stats_callback_fn,
@@ -5940,7 +5940,7 @@ unsafe extern "C" {
     ) -> DUCKDB_V2_ERROR;
 }
 unsafe extern "C" {
-    #[doc = " Retrieves the user data set via `duckdb_v2_table_function_set_user_data()`.\n\n history:\n - stable: v2.0.0\n\n @param info The stats info handle.\n @param data Receives the user data pointer, or null if none was set.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Retrieves the user data set via `duckdb_v2_table_function_set_user_data()`.\n\n history:\n - unstable: v2.0.0\n\n @param info The stats info handle.\n @param data Receives the user data pointer, or null if none was set.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_table_function_stats_get_user_data(
         info: duckdb_v2_table_function_stats_info_handle,
         data: *mut *mut ::std::os::raw::c_void,
@@ -5948,7 +5948,7 @@ unsafe extern "C" {
     ) -> DUCKDB_V2_ERROR;
 }
 unsafe extern "C" {
-    #[doc = " Retrieves the bind data set by the function's bind callback.\n\n history:\n - stable: v2.0.0\n\n @param info The stats info handle.\n @param data Receives the bind data pointer, or null if none was set.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Retrieves the bind data set by the function's bind callback.\n\n history:\n - unstable: v2.0.0\n\n @param info The stats info handle.\n @param data Receives the bind data pointer, or null if none was set.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_table_function_stats_get_bind_data(
         info: duckdb_v2_table_function_stats_info_handle,
         data: *mut *mut ::std::os::raw::c_void,
@@ -5956,7 +5956,7 @@ unsafe extern "C" {
     ) -> DUCKDB_V2_ERROR;
 }
 unsafe extern "C" {
-    #[doc = " Returns which declared column the statistics describe.\n\n The result indexes the columns declared with `duckdb_v2_table_function_bind_add_result_column()`, in declaration\n order.\n\n history:\n - stable: v2.0.0\n\n @param info The stats info handle.\n @param column_index Receives the index of the declared column.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Returns which declared column the statistics describe.\n\n The result indexes the columns declared with `duckdb_v2_table_function_bind_add_result_column()`, in declaration\n order.\n\n history:\n - unstable: v2.0.0\n\n @param info The stats info handle.\n @param column_index Receives the index of the declared column.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_table_function_stats_get_column_index(
         info: duckdb_v2_table_function_stats_info_handle,
         column_index: *mut idx_t,
@@ -5964,7 +5964,7 @@ unsafe extern "C" {
     ) -> DUCKDB_V2_ERROR;
 }
 unsafe extern "C" {
-    #[doc = " Retrieves the statistics of the column, for the callback to narrow.\n\n The statistics start out unknown, with every kind of value possible. They describe every value the scan produces for\n the column. Borrowed; valid only for the duration of the callback.\n\n history:\n - stable: v2.0.0\n\n @param info The stats info handle.\n @param stats Receives the borrowed, writable statistics of the column.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
+    #[doc = " Retrieves the statistics of the column, for the callback to narrow.\n\n The statistics start out unknown, with every kind of value possible. They describe every value the scan produces for\n the column. Borrowed; valid only for the duration of the callback.\n\n history:\n - unstable: v2.0.0\n\n @param info The stats info handle.\n @param stats Receives the borrowed, writable statistics of the column.\n @param err Optional. On failure, receives an opaque info handle the caller must destroy via\n `duckdb_v2_error_info_destroy()`.\n @return DUCKDB_V2_ERROR"]
     pub fn duckdb_v2_table_function_stats_get_result_stats(
         info: duckdb_v2_table_function_stats_info_handle,
         stats: *mut duckdb_v2_stats_handle,

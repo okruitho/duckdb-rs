@@ -1716,16 +1716,16 @@ pub type duckdb_v2_table_function_claim_batch_callback_fn = ::std::option::Optio
         err: *mut duckdb_v2_error_info_handle,
     ),
 >;
-pub type duckdb_v2_table_function_stats_callback_fn = ::std::option::Option<
+pub type duckdb_v2_table_function_get_bind_info_callback_fn = ::std::option::Option<
     unsafe extern "C" fn(
-        info: duckdb_v2_table_function_stats_info_handle,
+        info: duckdb_v2_table_function_get_bind_info_info_handle,
         context: duckdb_v2_context_handle,
         err: *mut duckdb_v2_error_info_handle,
     ),
 >;
-pub type duckdb_v2_table_function_get_bind_info_callback_fn = ::std::option::Option<
+pub type duckdb_v2_table_function_stats_callback_fn = ::std::option::Option<
     unsafe extern "C" fn(
-        info: duckdb_v2_table_function_get_bind_info_info_handle,
+        info: duckdb_v2_table_function_stats_info_handle,
         context: duckdb_v2_context_handle,
         err: *mut duckdb_v2_error_info_handle,
     ),
@@ -1757,161 +1757,6 @@ pub type duckdb_v2_arrow_result_handle = *mut _duckdb_v2_arrow_result;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct duckdb_ext_api_v2 {
-    pub duckdb_v2_aggregate_function_set_stats_callback: ::std::option::Option<
-        unsafe extern "C" fn(
-            function: duckdb_v2_aggregate_function_handle,
-            callback: duckdb_v2_aggregate_function_stats_callback_fn,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
-    pub duckdb_v2_aggregate_function_stats_get_arg_count: ::std::option::Option<
-        unsafe extern "C" fn(
-            info: duckdb_v2_aggregate_function_stats_info_handle,
-            positional_fixed: *mut idx_t,
-            positional_variadic: *mut idx_t,
-            named_fixed: *mut idx_t,
-            named_variadic: *mut idx_t,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
-    pub duckdb_v2_aggregate_function_stats_get_arg_stats: ::std::option::Option<
-        unsafe extern "C" fn(
-            info: duckdb_v2_aggregate_function_stats_info_handle,
-            index: idx_t,
-            stats: *mut duckdb_v2_stats_handle,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
-    pub duckdb_v2_aggregate_function_stats_get_bind_data: ::std::option::Option<
-        unsafe extern "C" fn(
-            info: duckdb_v2_aggregate_function_stats_info_handle,
-            data: *mut *mut ::std::os::raw::c_void,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
-    pub duckdb_v2_aggregate_function_stats_get_result_stats: ::std::option::Option<
-        unsafe extern "C" fn(
-            info: duckdb_v2_aggregate_function_stats_info_handle,
-            stats: *mut duckdb_v2_stats_handle,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
-    pub duckdb_v2_aggregate_function_stats_get_user_data: ::std::option::Option<
-        unsafe extern "C" fn(
-            info: duckdb_v2_aggregate_function_stats_info_handle,
-            data: *mut *mut ::std::os::raw::c_void,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
-    pub duckdb_v2_scalar_function_set_stats_callback: ::std::option::Option<
-        unsafe extern "C" fn(
-            function: duckdb_v2_scalar_function_handle,
-            callback: duckdb_v2_scalar_function_stats_callback_fn,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
-    pub duckdb_v2_scalar_function_stats_get_arg_count: ::std::option::Option<
-        unsafe extern "C" fn(
-            info: duckdb_v2_scalar_function_stats_info_handle,
-            positional_fixed: *mut idx_t,
-            positional_variadic: *mut idx_t,
-            named_fixed: *mut idx_t,
-            named_variadic: *mut idx_t,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
-    pub duckdb_v2_scalar_function_stats_get_arg_stats: ::std::option::Option<
-        unsafe extern "C" fn(
-            info: duckdb_v2_scalar_function_stats_info_handle,
-            index: idx_t,
-            stats: *mut duckdb_v2_stats_handle,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
-    pub duckdb_v2_scalar_function_stats_get_bind_data: ::std::option::Option<
-        unsafe extern "C" fn(
-            info: duckdb_v2_scalar_function_stats_info_handle,
-            data: *mut *mut ::std::os::raw::c_void,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
-    pub duckdb_v2_scalar_function_stats_get_result_stats: ::std::option::Option<
-        unsafe extern "C" fn(
-            info: duckdb_v2_scalar_function_stats_info_handle,
-            stats: *mut duckdb_v2_stats_handle,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
-    pub duckdb_v2_scalar_function_stats_get_user_data: ::std::option::Option<
-        unsafe extern "C" fn(
-            info: duckdb_v2_scalar_function_stats_info_handle,
-            data: *mut *mut ::std::os::raw::c_void,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
-    pub duckdb_v2_stats_can_have_null: ::std::option::Option<
-        unsafe extern "C" fn(
-            stats: duckdb_v2_stats_handle,
-            out: *mut bool,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
-    pub duckdb_v2_stats_can_have_valid: ::std::option::Option<
-        unsafe extern "C" fn(
-            stats: duckdb_v2_stats_handle,
-            out: *mut bool,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
-    pub duckdb_v2_stats_set_can_have_null: ::std::option::Option<
-        unsafe extern "C" fn(
-            stats: duckdb_v2_stats_handle,
-            value: bool,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
-    pub duckdb_v2_stats_set_can_have_valid: ::std::option::Option<
-        unsafe extern "C" fn(
-            stats: duckdb_v2_stats_handle,
-            value: bool,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
-    pub duckdb_v2_table_function_set_stats_callback: ::std::option::Option<
-        unsafe extern "C" fn(
-            function: duckdb_v2_table_function_handle,
-            callback: duckdb_v2_table_function_stats_callback_fn,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
-    pub duckdb_v2_table_function_stats_get_bind_data: ::std::option::Option<
-        unsafe extern "C" fn(
-            info: duckdb_v2_table_function_stats_info_handle,
-            data: *mut *mut ::std::os::raw::c_void,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
-    pub duckdb_v2_table_function_stats_get_column_index: ::std::option::Option<
-        unsafe extern "C" fn(
-            info: duckdb_v2_table_function_stats_info_handle,
-            column_index: *mut idx_t,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
-    pub duckdb_v2_table_function_stats_get_result_stats: ::std::option::Option<
-        unsafe extern "C" fn(
-            info: duckdb_v2_table_function_stats_info_handle,
-            stats: *mut duckdb_v2_stats_handle,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
-    pub duckdb_v2_table_function_stats_get_user_data: ::std::option::Option<
-        unsafe extern "C" fn(
-            info: duckdb_v2_table_function_stats_info_handle,
-            data: *mut *mut ::std::os::raw::c_void,
-            err: *mut duckdb_v2_error_info_handle,
-        ) -> DUCKDB_V2_ERROR,
-    >,
     pub duckdb_v2_arena_allocate: ::std::option::Option<
         unsafe extern "C" fn(
             arena: duckdb_v2_arena_handle,
@@ -5575,6 +5420,161 @@ pub struct duckdb_ext_api_v2 {
             err: *mut duckdb_v2_error_info_handle,
         ) -> DUCKDB_V2_ERROR,
     >,
+    pub duckdb_v2_aggregate_function_set_stats_callback: ::std::option::Option<
+        unsafe extern "C" fn(
+            function: duckdb_v2_aggregate_function_handle,
+            callback: duckdb_v2_aggregate_function_stats_callback_fn,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
+    pub duckdb_v2_aggregate_function_stats_get_arg_count: ::std::option::Option<
+        unsafe extern "C" fn(
+            info: duckdb_v2_aggregate_function_stats_info_handle,
+            positional_fixed: *mut idx_t,
+            positional_variadic: *mut idx_t,
+            named_fixed: *mut idx_t,
+            named_variadic: *mut idx_t,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
+    pub duckdb_v2_aggregate_function_stats_get_arg_stats: ::std::option::Option<
+        unsafe extern "C" fn(
+            info: duckdb_v2_aggregate_function_stats_info_handle,
+            index: idx_t,
+            stats: *mut duckdb_v2_stats_handle,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
+    pub duckdb_v2_aggregate_function_stats_get_bind_data: ::std::option::Option<
+        unsafe extern "C" fn(
+            info: duckdb_v2_aggregate_function_stats_info_handle,
+            data: *mut *mut ::std::os::raw::c_void,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
+    pub duckdb_v2_aggregate_function_stats_get_result_stats: ::std::option::Option<
+        unsafe extern "C" fn(
+            info: duckdb_v2_aggregate_function_stats_info_handle,
+            stats: *mut duckdb_v2_stats_handle,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
+    pub duckdb_v2_aggregate_function_stats_get_user_data: ::std::option::Option<
+        unsafe extern "C" fn(
+            info: duckdb_v2_aggregate_function_stats_info_handle,
+            data: *mut *mut ::std::os::raw::c_void,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
+    pub duckdb_v2_scalar_function_set_stats_callback: ::std::option::Option<
+        unsafe extern "C" fn(
+            function: duckdb_v2_scalar_function_handle,
+            callback: duckdb_v2_scalar_function_stats_callback_fn,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
+    pub duckdb_v2_scalar_function_stats_get_arg_count: ::std::option::Option<
+        unsafe extern "C" fn(
+            info: duckdb_v2_scalar_function_stats_info_handle,
+            positional_fixed: *mut idx_t,
+            positional_variadic: *mut idx_t,
+            named_fixed: *mut idx_t,
+            named_variadic: *mut idx_t,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
+    pub duckdb_v2_scalar_function_stats_get_arg_stats: ::std::option::Option<
+        unsafe extern "C" fn(
+            info: duckdb_v2_scalar_function_stats_info_handle,
+            index: idx_t,
+            stats: *mut duckdb_v2_stats_handle,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
+    pub duckdb_v2_scalar_function_stats_get_bind_data: ::std::option::Option<
+        unsafe extern "C" fn(
+            info: duckdb_v2_scalar_function_stats_info_handle,
+            data: *mut *mut ::std::os::raw::c_void,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
+    pub duckdb_v2_scalar_function_stats_get_result_stats: ::std::option::Option<
+        unsafe extern "C" fn(
+            info: duckdb_v2_scalar_function_stats_info_handle,
+            stats: *mut duckdb_v2_stats_handle,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
+    pub duckdb_v2_scalar_function_stats_get_user_data: ::std::option::Option<
+        unsafe extern "C" fn(
+            info: duckdb_v2_scalar_function_stats_info_handle,
+            data: *mut *mut ::std::os::raw::c_void,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
+    pub duckdb_v2_stats_can_have_null: ::std::option::Option<
+        unsafe extern "C" fn(
+            stats: duckdb_v2_stats_handle,
+            out: *mut bool,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
+    pub duckdb_v2_stats_can_have_valid: ::std::option::Option<
+        unsafe extern "C" fn(
+            stats: duckdb_v2_stats_handle,
+            out: *mut bool,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
+    pub duckdb_v2_stats_set_can_have_null: ::std::option::Option<
+        unsafe extern "C" fn(
+            stats: duckdb_v2_stats_handle,
+            value: bool,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
+    pub duckdb_v2_stats_set_can_have_valid: ::std::option::Option<
+        unsafe extern "C" fn(
+            stats: duckdb_v2_stats_handle,
+            value: bool,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
+    pub duckdb_v2_table_function_set_stats_callback: ::std::option::Option<
+        unsafe extern "C" fn(
+            function: duckdb_v2_table_function_handle,
+            callback: duckdb_v2_table_function_stats_callback_fn,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
+    pub duckdb_v2_table_function_stats_get_bind_data: ::std::option::Option<
+        unsafe extern "C" fn(
+            info: duckdb_v2_table_function_stats_info_handle,
+            data: *mut *mut ::std::os::raw::c_void,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
+    pub duckdb_v2_table_function_stats_get_column_index: ::std::option::Option<
+        unsafe extern "C" fn(
+            info: duckdb_v2_table_function_stats_info_handle,
+            column_index: *mut idx_t,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
+    pub duckdb_v2_table_function_stats_get_result_stats: ::std::option::Option<
+        unsafe extern "C" fn(
+            info: duckdb_v2_table_function_stats_info_handle,
+            stats: *mut duckdb_v2_stats_handle,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
+    pub duckdb_v2_table_function_stats_get_user_data: ::std::option::Option<
+        unsafe extern "C" fn(
+            info: duckdb_v2_table_function_stats_info_handle,
+            data: *mut *mut ::std::os::raw::c_void,
+            err: *mut duckdb_v2_error_info_handle,
+        ) -> DUCKDB_V2_ERROR,
+    >,
     pub duckdb_v2_scalar_function_resolve_types_set_return_type: ::std::option::Option<
         unsafe extern "C" fn(
             info: duckdb_v2_scalar_function_resolve_types_info_handle,
@@ -6280,463 +6280,6 @@ pub struct duckdb_ext_api_v2 {
         ) -> DUCKDB_V2_ERROR,
     >,
 }
-static __DUCKDB_V2_AGGREGATE_FUNCTION_SET_STATS_CALLBACK: ::std::sync::atomic::AtomicPtr<
-    (),
-> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
-pub unsafe extern "C" fn duckdb_v2_aggregate_function_set_stats_callback(
-    function: duckdb_v2_aggregate_function_handle,
-    callback: duckdb_v2_aggregate_function_stats_callback_fn,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_AGGREGATE_FUNCTION_SET_STATS_CALLBACK
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        function: duckdb_v2_aggregate_function_handle,
-        callback: duckdb_v2_aggregate_function_stats_callback_fn,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(function, callback, err)
-}
-
-static __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_ARG_COUNT: ::std::sync::atomic::AtomicPtr<
-    (),
-> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
-pub unsafe extern "C" fn duckdb_v2_aggregate_function_stats_get_arg_count(
-    info: duckdb_v2_aggregate_function_stats_info_handle,
-    positional_fixed: *mut idx_t,
-    positional_variadic: *mut idx_t,
-    named_fixed: *mut idx_t,
-    named_variadic: *mut idx_t,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_ARG_COUNT
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        info: duckdb_v2_aggregate_function_stats_info_handle,
-        positional_fixed: *mut idx_t,
-        positional_variadic: *mut idx_t,
-        named_fixed: *mut idx_t,
-        named_variadic: *mut idx_t,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(info, positional_fixed, positional_variadic, named_fixed, named_variadic, err)
-}
-
-static __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_ARG_STATS: ::std::sync::atomic::AtomicPtr<
-    (),
-> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
-pub unsafe extern "C" fn duckdb_v2_aggregate_function_stats_get_arg_stats(
-    info: duckdb_v2_aggregate_function_stats_info_handle,
-    index: idx_t,
-    stats: *mut duckdb_v2_stats_handle,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_ARG_STATS
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        info: duckdb_v2_aggregate_function_stats_info_handle,
-        index: idx_t,
-        stats: *mut duckdb_v2_stats_handle,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(info, index, stats, err)
-}
-
-static __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_BIND_DATA: ::std::sync::atomic::AtomicPtr<
-    (),
-> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
-pub unsafe extern "C" fn duckdb_v2_aggregate_function_stats_get_bind_data(
-    info: duckdb_v2_aggregate_function_stats_info_handle,
-    data: *mut *mut ::std::os::raw::c_void,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_BIND_DATA
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        info: duckdb_v2_aggregate_function_stats_info_handle,
-        data: *mut *mut ::std::os::raw::c_void,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(info, data, err)
-}
-
-static __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_RESULT_STATS: ::std::sync::atomic::AtomicPtr<
-    (),
-> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
-pub unsafe extern "C" fn duckdb_v2_aggregate_function_stats_get_result_stats(
-    info: duckdb_v2_aggregate_function_stats_info_handle,
-    stats: *mut duckdb_v2_stats_handle,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_RESULT_STATS
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        info: duckdb_v2_aggregate_function_stats_info_handle,
-        stats: *mut duckdb_v2_stats_handle,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(info, stats, err)
-}
-
-static __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_USER_DATA: ::std::sync::atomic::AtomicPtr<
-    (),
-> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
-pub unsafe extern "C" fn duckdb_v2_aggregate_function_stats_get_user_data(
-    info: duckdb_v2_aggregate_function_stats_info_handle,
-    data: *mut *mut ::std::os::raw::c_void,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_USER_DATA
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        info: duckdb_v2_aggregate_function_stats_info_handle,
-        data: *mut *mut ::std::os::raw::c_void,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(info, data, err)
-}
-
-static __DUCKDB_V2_SCALAR_FUNCTION_SET_STATS_CALLBACK: ::std::sync::atomic::AtomicPtr<
-    (),
-> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
-pub unsafe extern "C" fn duckdb_v2_scalar_function_set_stats_callback(
-    function: duckdb_v2_scalar_function_handle,
-    callback: duckdb_v2_scalar_function_stats_callback_fn,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_SCALAR_FUNCTION_SET_STATS_CALLBACK
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        function: duckdb_v2_scalar_function_handle,
-        callback: duckdb_v2_scalar_function_stats_callback_fn,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(function, callback, err)
-}
-
-static __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_ARG_COUNT: ::std::sync::atomic::AtomicPtr<
-    (),
-> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
-pub unsafe extern "C" fn duckdb_v2_scalar_function_stats_get_arg_count(
-    info: duckdb_v2_scalar_function_stats_info_handle,
-    positional_fixed: *mut idx_t,
-    positional_variadic: *mut idx_t,
-    named_fixed: *mut idx_t,
-    named_variadic: *mut idx_t,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_ARG_COUNT
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        info: duckdb_v2_scalar_function_stats_info_handle,
-        positional_fixed: *mut idx_t,
-        positional_variadic: *mut idx_t,
-        named_fixed: *mut idx_t,
-        named_variadic: *mut idx_t,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(info, positional_fixed, positional_variadic, named_fixed, named_variadic, err)
-}
-
-static __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_ARG_STATS: ::std::sync::atomic::AtomicPtr<
-    (),
-> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
-pub unsafe extern "C" fn duckdb_v2_scalar_function_stats_get_arg_stats(
-    info: duckdb_v2_scalar_function_stats_info_handle,
-    index: idx_t,
-    stats: *mut duckdb_v2_stats_handle,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_ARG_STATS
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        info: duckdb_v2_scalar_function_stats_info_handle,
-        index: idx_t,
-        stats: *mut duckdb_v2_stats_handle,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(info, index, stats, err)
-}
-
-static __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_BIND_DATA: ::std::sync::atomic::AtomicPtr<
-    (),
-> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
-pub unsafe extern "C" fn duckdb_v2_scalar_function_stats_get_bind_data(
-    info: duckdb_v2_scalar_function_stats_info_handle,
-    data: *mut *mut ::std::os::raw::c_void,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_BIND_DATA
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        info: duckdb_v2_scalar_function_stats_info_handle,
-        data: *mut *mut ::std::os::raw::c_void,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(info, data, err)
-}
-
-static __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_RESULT_STATS: ::std::sync::atomic::AtomicPtr<
-    (),
-> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
-pub unsafe extern "C" fn duckdb_v2_scalar_function_stats_get_result_stats(
-    info: duckdb_v2_scalar_function_stats_info_handle,
-    stats: *mut duckdb_v2_stats_handle,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_RESULT_STATS
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        info: duckdb_v2_scalar_function_stats_info_handle,
-        stats: *mut duckdb_v2_stats_handle,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(info, stats, err)
-}
-
-static __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_USER_DATA: ::std::sync::atomic::AtomicPtr<
-    (),
-> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
-pub unsafe extern "C" fn duckdb_v2_scalar_function_stats_get_user_data(
-    info: duckdb_v2_scalar_function_stats_info_handle,
-    data: *mut *mut ::std::os::raw::c_void,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_USER_DATA
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        info: duckdb_v2_scalar_function_stats_info_handle,
-        data: *mut *mut ::std::os::raw::c_void,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(info, data, err)
-}
-
-static __DUCKDB_V2_STATS_CAN_HAVE_NULL: ::std::sync::atomic::AtomicPtr<()> = ::std::sync::atomic::AtomicPtr::new(
-    ::std::ptr::null_mut(),
-);
-pub unsafe extern "C" fn duckdb_v2_stats_can_have_null(
-    stats: duckdb_v2_stats_handle,
-    out: *mut bool,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_STATS_CAN_HAVE_NULL
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        stats: duckdb_v2_stats_handle,
-        out: *mut bool,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(stats, out, err)
-}
-
-static __DUCKDB_V2_STATS_CAN_HAVE_VALID: ::std::sync::atomic::AtomicPtr<()> = ::std::sync::atomic::AtomicPtr::new(
-    ::std::ptr::null_mut(),
-);
-pub unsafe extern "C" fn duckdb_v2_stats_can_have_valid(
-    stats: duckdb_v2_stats_handle,
-    out: *mut bool,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_STATS_CAN_HAVE_VALID
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        stats: duckdb_v2_stats_handle,
-        out: *mut bool,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(stats, out, err)
-}
-
-static __DUCKDB_V2_STATS_SET_CAN_HAVE_NULL: ::std::sync::atomic::AtomicPtr<()> = ::std::sync::atomic::AtomicPtr::new(
-    ::std::ptr::null_mut(),
-);
-pub unsafe extern "C" fn duckdb_v2_stats_set_can_have_null(
-    stats: duckdb_v2_stats_handle,
-    value: bool,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_STATS_SET_CAN_HAVE_NULL
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        stats: duckdb_v2_stats_handle,
-        value: bool,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(stats, value, err)
-}
-
-static __DUCKDB_V2_STATS_SET_CAN_HAVE_VALID: ::std::sync::atomic::AtomicPtr<()> = ::std::sync::atomic::AtomicPtr::new(
-    ::std::ptr::null_mut(),
-);
-pub unsafe extern "C" fn duckdb_v2_stats_set_can_have_valid(
-    stats: duckdb_v2_stats_handle,
-    value: bool,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_STATS_SET_CAN_HAVE_VALID
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        stats: duckdb_v2_stats_handle,
-        value: bool,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(stats, value, err)
-}
-
-static __DUCKDB_V2_TABLE_FUNCTION_SET_STATS_CALLBACK: ::std::sync::atomic::AtomicPtr<
-    (),
-> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
-pub unsafe extern "C" fn duckdb_v2_table_function_set_stats_callback(
-    function: duckdb_v2_table_function_handle,
-    callback: duckdb_v2_table_function_stats_callback_fn,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_TABLE_FUNCTION_SET_STATS_CALLBACK
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        function: duckdb_v2_table_function_handle,
-        callback: duckdb_v2_table_function_stats_callback_fn,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(function, callback, err)
-}
-
-static __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_BIND_DATA: ::std::sync::atomic::AtomicPtr<
-    (),
-> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
-pub unsafe extern "C" fn duckdb_v2_table_function_stats_get_bind_data(
-    info: duckdb_v2_table_function_stats_info_handle,
-    data: *mut *mut ::std::os::raw::c_void,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_BIND_DATA
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        info: duckdb_v2_table_function_stats_info_handle,
-        data: *mut *mut ::std::os::raw::c_void,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(info, data, err)
-}
-
-static __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_COLUMN_INDEX: ::std::sync::atomic::AtomicPtr<
-    (),
-> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
-pub unsafe extern "C" fn duckdb_v2_table_function_stats_get_column_index(
-    info: duckdb_v2_table_function_stats_info_handle,
-    column_index: *mut idx_t,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_COLUMN_INDEX
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        info: duckdb_v2_table_function_stats_info_handle,
-        column_index: *mut idx_t,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(info, column_index, err)
-}
-
-static __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_RESULT_STATS: ::std::sync::atomic::AtomicPtr<
-    (),
-> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
-pub unsafe extern "C" fn duckdb_v2_table_function_stats_get_result_stats(
-    info: duckdb_v2_table_function_stats_info_handle,
-    stats: *mut duckdb_v2_stats_handle,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_RESULT_STATS
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        info: duckdb_v2_table_function_stats_info_handle,
-        stats: *mut duckdb_v2_stats_handle,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(info, stats, err)
-}
-
-static __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_USER_DATA: ::std::sync::atomic::AtomicPtr<
-    (),
-> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
-pub unsafe extern "C" fn duckdb_v2_table_function_stats_get_user_data(
-    info: duckdb_v2_table_function_stats_info_handle,
-    data: *mut *mut ::std::os::raw::c_void,
-    err: *mut duckdb_v2_error_info_handle,
-) -> DUCKDB_V2_ERROR {
-    let function_ptr = __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_USER_DATA
-        .load(::std::sync::atomic::Ordering::Acquire);
-    assert!(
-        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
-    );
-    let fun: unsafe extern "C" fn(
-        info: duckdb_v2_table_function_stats_info_handle,
-        data: *mut *mut ::std::os::raw::c_void,
-        err: *mut duckdb_v2_error_info_handle,
-    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
-    (fun)(info, data, err)
-}
-
 static __DUCKDB_V2_ARENA_ALLOCATE: ::std::sync::atomic::AtomicPtr<()> = ::std::sync::atomic::AtomicPtr::new(
     ::std::ptr::null_mut(),
 );
@@ -18009,6 +17552,463 @@ pub unsafe extern "C" fn duckdb_v2_statement_execute_arrow(
     )
 }
 
+static __DUCKDB_V2_AGGREGATE_FUNCTION_SET_STATS_CALLBACK: ::std::sync::atomic::AtomicPtr<
+    (),
+> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
+pub unsafe extern "C" fn duckdb_v2_aggregate_function_set_stats_callback(
+    function: duckdb_v2_aggregate_function_handle,
+    callback: duckdb_v2_aggregate_function_stats_callback_fn,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_AGGREGATE_FUNCTION_SET_STATS_CALLBACK
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        function: duckdb_v2_aggregate_function_handle,
+        callback: duckdb_v2_aggregate_function_stats_callback_fn,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(function, callback, err)
+}
+
+static __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_ARG_COUNT: ::std::sync::atomic::AtomicPtr<
+    (),
+> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
+pub unsafe extern "C" fn duckdb_v2_aggregate_function_stats_get_arg_count(
+    info: duckdb_v2_aggregate_function_stats_info_handle,
+    positional_fixed: *mut idx_t,
+    positional_variadic: *mut idx_t,
+    named_fixed: *mut idx_t,
+    named_variadic: *mut idx_t,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_ARG_COUNT
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        info: duckdb_v2_aggregate_function_stats_info_handle,
+        positional_fixed: *mut idx_t,
+        positional_variadic: *mut idx_t,
+        named_fixed: *mut idx_t,
+        named_variadic: *mut idx_t,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(info, positional_fixed, positional_variadic, named_fixed, named_variadic, err)
+}
+
+static __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_ARG_STATS: ::std::sync::atomic::AtomicPtr<
+    (),
+> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
+pub unsafe extern "C" fn duckdb_v2_aggregate_function_stats_get_arg_stats(
+    info: duckdb_v2_aggregate_function_stats_info_handle,
+    index: idx_t,
+    stats: *mut duckdb_v2_stats_handle,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_ARG_STATS
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        info: duckdb_v2_aggregate_function_stats_info_handle,
+        index: idx_t,
+        stats: *mut duckdb_v2_stats_handle,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(info, index, stats, err)
+}
+
+static __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_BIND_DATA: ::std::sync::atomic::AtomicPtr<
+    (),
+> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
+pub unsafe extern "C" fn duckdb_v2_aggregate_function_stats_get_bind_data(
+    info: duckdb_v2_aggregate_function_stats_info_handle,
+    data: *mut *mut ::std::os::raw::c_void,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_BIND_DATA
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        info: duckdb_v2_aggregate_function_stats_info_handle,
+        data: *mut *mut ::std::os::raw::c_void,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(info, data, err)
+}
+
+static __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_RESULT_STATS: ::std::sync::atomic::AtomicPtr<
+    (),
+> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
+pub unsafe extern "C" fn duckdb_v2_aggregate_function_stats_get_result_stats(
+    info: duckdb_v2_aggregate_function_stats_info_handle,
+    stats: *mut duckdb_v2_stats_handle,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_RESULT_STATS
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        info: duckdb_v2_aggregate_function_stats_info_handle,
+        stats: *mut duckdb_v2_stats_handle,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(info, stats, err)
+}
+
+static __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_USER_DATA: ::std::sync::atomic::AtomicPtr<
+    (),
+> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
+pub unsafe extern "C" fn duckdb_v2_aggregate_function_stats_get_user_data(
+    info: duckdb_v2_aggregate_function_stats_info_handle,
+    data: *mut *mut ::std::os::raw::c_void,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_USER_DATA
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        info: duckdb_v2_aggregate_function_stats_info_handle,
+        data: *mut *mut ::std::os::raw::c_void,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(info, data, err)
+}
+
+static __DUCKDB_V2_SCALAR_FUNCTION_SET_STATS_CALLBACK: ::std::sync::atomic::AtomicPtr<
+    (),
+> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
+pub unsafe extern "C" fn duckdb_v2_scalar_function_set_stats_callback(
+    function: duckdb_v2_scalar_function_handle,
+    callback: duckdb_v2_scalar_function_stats_callback_fn,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_SCALAR_FUNCTION_SET_STATS_CALLBACK
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        function: duckdb_v2_scalar_function_handle,
+        callback: duckdb_v2_scalar_function_stats_callback_fn,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(function, callback, err)
+}
+
+static __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_ARG_COUNT: ::std::sync::atomic::AtomicPtr<
+    (),
+> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
+pub unsafe extern "C" fn duckdb_v2_scalar_function_stats_get_arg_count(
+    info: duckdb_v2_scalar_function_stats_info_handle,
+    positional_fixed: *mut idx_t,
+    positional_variadic: *mut idx_t,
+    named_fixed: *mut idx_t,
+    named_variadic: *mut idx_t,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_ARG_COUNT
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        info: duckdb_v2_scalar_function_stats_info_handle,
+        positional_fixed: *mut idx_t,
+        positional_variadic: *mut idx_t,
+        named_fixed: *mut idx_t,
+        named_variadic: *mut idx_t,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(info, positional_fixed, positional_variadic, named_fixed, named_variadic, err)
+}
+
+static __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_ARG_STATS: ::std::sync::atomic::AtomicPtr<
+    (),
+> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
+pub unsafe extern "C" fn duckdb_v2_scalar_function_stats_get_arg_stats(
+    info: duckdb_v2_scalar_function_stats_info_handle,
+    index: idx_t,
+    stats: *mut duckdb_v2_stats_handle,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_ARG_STATS
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        info: duckdb_v2_scalar_function_stats_info_handle,
+        index: idx_t,
+        stats: *mut duckdb_v2_stats_handle,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(info, index, stats, err)
+}
+
+static __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_BIND_DATA: ::std::sync::atomic::AtomicPtr<
+    (),
+> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
+pub unsafe extern "C" fn duckdb_v2_scalar_function_stats_get_bind_data(
+    info: duckdb_v2_scalar_function_stats_info_handle,
+    data: *mut *mut ::std::os::raw::c_void,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_BIND_DATA
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        info: duckdb_v2_scalar_function_stats_info_handle,
+        data: *mut *mut ::std::os::raw::c_void,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(info, data, err)
+}
+
+static __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_RESULT_STATS: ::std::sync::atomic::AtomicPtr<
+    (),
+> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
+pub unsafe extern "C" fn duckdb_v2_scalar_function_stats_get_result_stats(
+    info: duckdb_v2_scalar_function_stats_info_handle,
+    stats: *mut duckdb_v2_stats_handle,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_RESULT_STATS
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        info: duckdb_v2_scalar_function_stats_info_handle,
+        stats: *mut duckdb_v2_stats_handle,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(info, stats, err)
+}
+
+static __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_USER_DATA: ::std::sync::atomic::AtomicPtr<
+    (),
+> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
+pub unsafe extern "C" fn duckdb_v2_scalar_function_stats_get_user_data(
+    info: duckdb_v2_scalar_function_stats_info_handle,
+    data: *mut *mut ::std::os::raw::c_void,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_USER_DATA
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        info: duckdb_v2_scalar_function_stats_info_handle,
+        data: *mut *mut ::std::os::raw::c_void,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(info, data, err)
+}
+
+static __DUCKDB_V2_STATS_CAN_HAVE_NULL: ::std::sync::atomic::AtomicPtr<()> = ::std::sync::atomic::AtomicPtr::new(
+    ::std::ptr::null_mut(),
+);
+pub unsafe extern "C" fn duckdb_v2_stats_can_have_null(
+    stats: duckdb_v2_stats_handle,
+    out: *mut bool,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_STATS_CAN_HAVE_NULL
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        stats: duckdb_v2_stats_handle,
+        out: *mut bool,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(stats, out, err)
+}
+
+static __DUCKDB_V2_STATS_CAN_HAVE_VALID: ::std::sync::atomic::AtomicPtr<()> = ::std::sync::atomic::AtomicPtr::new(
+    ::std::ptr::null_mut(),
+);
+pub unsafe extern "C" fn duckdb_v2_stats_can_have_valid(
+    stats: duckdb_v2_stats_handle,
+    out: *mut bool,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_STATS_CAN_HAVE_VALID
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        stats: duckdb_v2_stats_handle,
+        out: *mut bool,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(stats, out, err)
+}
+
+static __DUCKDB_V2_STATS_SET_CAN_HAVE_NULL: ::std::sync::atomic::AtomicPtr<()> = ::std::sync::atomic::AtomicPtr::new(
+    ::std::ptr::null_mut(),
+);
+pub unsafe extern "C" fn duckdb_v2_stats_set_can_have_null(
+    stats: duckdb_v2_stats_handle,
+    value: bool,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_STATS_SET_CAN_HAVE_NULL
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        stats: duckdb_v2_stats_handle,
+        value: bool,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(stats, value, err)
+}
+
+static __DUCKDB_V2_STATS_SET_CAN_HAVE_VALID: ::std::sync::atomic::AtomicPtr<()> = ::std::sync::atomic::AtomicPtr::new(
+    ::std::ptr::null_mut(),
+);
+pub unsafe extern "C" fn duckdb_v2_stats_set_can_have_valid(
+    stats: duckdb_v2_stats_handle,
+    value: bool,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_STATS_SET_CAN_HAVE_VALID
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        stats: duckdb_v2_stats_handle,
+        value: bool,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(stats, value, err)
+}
+
+static __DUCKDB_V2_TABLE_FUNCTION_SET_STATS_CALLBACK: ::std::sync::atomic::AtomicPtr<
+    (),
+> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
+pub unsafe extern "C" fn duckdb_v2_table_function_set_stats_callback(
+    function: duckdb_v2_table_function_handle,
+    callback: duckdb_v2_table_function_stats_callback_fn,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_TABLE_FUNCTION_SET_STATS_CALLBACK
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        function: duckdb_v2_table_function_handle,
+        callback: duckdb_v2_table_function_stats_callback_fn,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(function, callback, err)
+}
+
+static __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_BIND_DATA: ::std::sync::atomic::AtomicPtr<
+    (),
+> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
+pub unsafe extern "C" fn duckdb_v2_table_function_stats_get_bind_data(
+    info: duckdb_v2_table_function_stats_info_handle,
+    data: *mut *mut ::std::os::raw::c_void,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_BIND_DATA
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        info: duckdb_v2_table_function_stats_info_handle,
+        data: *mut *mut ::std::os::raw::c_void,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(info, data, err)
+}
+
+static __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_COLUMN_INDEX: ::std::sync::atomic::AtomicPtr<
+    (),
+> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
+pub unsafe extern "C" fn duckdb_v2_table_function_stats_get_column_index(
+    info: duckdb_v2_table_function_stats_info_handle,
+    column_index: *mut idx_t,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_COLUMN_INDEX
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        info: duckdb_v2_table_function_stats_info_handle,
+        column_index: *mut idx_t,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(info, column_index, err)
+}
+
+static __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_RESULT_STATS: ::std::sync::atomic::AtomicPtr<
+    (),
+> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
+pub unsafe extern "C" fn duckdb_v2_table_function_stats_get_result_stats(
+    info: duckdb_v2_table_function_stats_info_handle,
+    stats: *mut duckdb_v2_stats_handle,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_RESULT_STATS
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        info: duckdb_v2_table_function_stats_info_handle,
+        stats: *mut duckdb_v2_stats_handle,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(info, stats, err)
+}
+
+static __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_USER_DATA: ::std::sync::atomic::AtomicPtr<
+    (),
+> = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
+pub unsafe extern "C" fn duckdb_v2_table_function_stats_get_user_data(
+    info: duckdb_v2_table_function_stats_info_handle,
+    data: *mut *mut ::std::os::raw::c_void,
+    err: *mut duckdb_v2_error_info_handle,
+) -> DUCKDB_V2_ERROR {
+    let function_ptr = __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_USER_DATA
+        .load(::std::sync::atomic::Ordering::Acquire);
+    assert!(
+        ! function_ptr.is_null(), "DuckDB API not initialized or DuckDB feature omitted"
+    );
+    let fun: unsafe extern "C" fn(
+        info: duckdb_v2_table_function_stats_info_handle,
+        data: *mut *mut ::std::os::raw::c_void,
+        err: *mut duckdb_v2_error_info_handle,
+    ) -> DUCKDB_V2_ERROR = ::std::mem::transmute(function_ptr);
+    (fun)(info, data, err)
+}
+
 static __DUCKDB_V2_SCALAR_FUNCTION_RESOLVE_TYPES_SET_RETURN_TYPE: ::std::sync::atomic::AtomicPtr<
     (),
 > = ::std::sync::atomic::AtomicPtr::new(::std::ptr::null_mut());
@@ -20147,90 +20147,6 @@ pub unsafe fn duckdb_rs_extension_api_v2_init(
     if p_api.is_null() {
         return Ok(false);
     }
-    if let Some(fun) = (*p_api).duckdb_v2_aggregate_function_set_stats_callback {
-        __DUCKDB_V2_AGGREGATE_FUNCTION_SET_STATS_CALLBACK
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
-    if let Some(fun) = (*p_api).duckdb_v2_aggregate_function_stats_get_arg_count {
-        __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_ARG_COUNT
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
-    if let Some(fun) = (*p_api).duckdb_v2_aggregate_function_stats_get_arg_stats {
-        __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_ARG_STATS
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
-    if let Some(fun) = (*p_api).duckdb_v2_aggregate_function_stats_get_bind_data {
-        __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_BIND_DATA
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
-    if let Some(fun) = (*p_api).duckdb_v2_aggregate_function_stats_get_result_stats {
-        __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_RESULT_STATS
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
-    if let Some(fun) = (*p_api).duckdb_v2_aggregate_function_stats_get_user_data {
-        __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_USER_DATA
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
-    if let Some(fun) = (*p_api).duckdb_v2_scalar_function_set_stats_callback {
-        __DUCKDB_V2_SCALAR_FUNCTION_SET_STATS_CALLBACK
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
-    if let Some(fun) = (*p_api).duckdb_v2_scalar_function_stats_get_arg_count {
-        __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_ARG_COUNT
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
-    if let Some(fun) = (*p_api).duckdb_v2_scalar_function_stats_get_arg_stats {
-        __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_ARG_STATS
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
-    if let Some(fun) = (*p_api).duckdb_v2_scalar_function_stats_get_bind_data {
-        __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_BIND_DATA
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
-    if let Some(fun) = (*p_api).duckdb_v2_scalar_function_stats_get_result_stats {
-        __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_RESULT_STATS
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
-    if let Some(fun) = (*p_api).duckdb_v2_scalar_function_stats_get_user_data {
-        __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_USER_DATA
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
-    if let Some(fun) = (*p_api).duckdb_v2_stats_can_have_null {
-        __DUCKDB_V2_STATS_CAN_HAVE_NULL
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
-    if let Some(fun) = (*p_api).duckdb_v2_stats_can_have_valid {
-        __DUCKDB_V2_STATS_CAN_HAVE_VALID
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
-    if let Some(fun) = (*p_api).duckdb_v2_stats_set_can_have_null {
-        __DUCKDB_V2_STATS_SET_CAN_HAVE_NULL
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
-    if let Some(fun) = (*p_api).duckdb_v2_stats_set_can_have_valid {
-        __DUCKDB_V2_STATS_SET_CAN_HAVE_VALID
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
-    if let Some(fun) = (*p_api).duckdb_v2_table_function_set_stats_callback {
-        __DUCKDB_V2_TABLE_FUNCTION_SET_STATS_CALLBACK
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
-    if let Some(fun) = (*p_api).duckdb_v2_table_function_stats_get_bind_data {
-        __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_BIND_DATA
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
-    if let Some(fun) = (*p_api).duckdb_v2_table_function_stats_get_column_index {
-        __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_COLUMN_INDEX
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
-    if let Some(fun) = (*p_api).duckdb_v2_table_function_stats_get_result_stats {
-        __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_RESULT_STATS
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
-    if let Some(fun) = (*p_api).duckdb_v2_table_function_stats_get_user_data {
-        __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_USER_DATA
-            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
-    }
     if let Some(fun) = (*p_api).duckdb_v2_arena_allocate {
         __DUCKDB_V2_ARENA_ALLOCATE
             .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
@@ -22342,6 +22258,90 @@ pub unsafe fn duckdb_rs_extension_api_v2_init(
     }
     if let Some(fun) = (*p_api).duckdb_v2_statement_execute_arrow {
         __DUCKDB_V2_STATEMENT_EXECUTE_ARROW
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_aggregate_function_set_stats_callback {
+        __DUCKDB_V2_AGGREGATE_FUNCTION_SET_STATS_CALLBACK
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_aggregate_function_stats_get_arg_count {
+        __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_ARG_COUNT
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_aggregate_function_stats_get_arg_stats {
+        __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_ARG_STATS
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_aggregate_function_stats_get_bind_data {
+        __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_BIND_DATA
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_aggregate_function_stats_get_result_stats {
+        __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_RESULT_STATS
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_aggregate_function_stats_get_user_data {
+        __DUCKDB_V2_AGGREGATE_FUNCTION_STATS_GET_USER_DATA
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_scalar_function_set_stats_callback {
+        __DUCKDB_V2_SCALAR_FUNCTION_SET_STATS_CALLBACK
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_scalar_function_stats_get_arg_count {
+        __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_ARG_COUNT
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_scalar_function_stats_get_arg_stats {
+        __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_ARG_STATS
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_scalar_function_stats_get_bind_data {
+        __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_BIND_DATA
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_scalar_function_stats_get_result_stats {
+        __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_RESULT_STATS
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_scalar_function_stats_get_user_data {
+        __DUCKDB_V2_SCALAR_FUNCTION_STATS_GET_USER_DATA
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_stats_can_have_null {
+        __DUCKDB_V2_STATS_CAN_HAVE_NULL
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_stats_can_have_valid {
+        __DUCKDB_V2_STATS_CAN_HAVE_VALID
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_stats_set_can_have_null {
+        __DUCKDB_V2_STATS_SET_CAN_HAVE_NULL
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_stats_set_can_have_valid {
+        __DUCKDB_V2_STATS_SET_CAN_HAVE_VALID
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_table_function_set_stats_callback {
+        __DUCKDB_V2_TABLE_FUNCTION_SET_STATS_CALLBACK
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_table_function_stats_get_bind_data {
+        __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_BIND_DATA
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_table_function_stats_get_column_index {
+        __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_COLUMN_INDEX
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_table_function_stats_get_result_stats {
+        __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_RESULT_STATS
+            .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
+    }
+    if let Some(fun) = (*p_api).duckdb_v2_table_function_stats_get_user_data {
+        __DUCKDB_V2_TABLE_FUNCTION_STATS_GET_USER_DATA
             .store(fun as usize as *mut (), ::std::sync::atomic::Ordering::Release);
     }
     if let Some(fun) = (*p_api).duckdb_v2_scalar_function_resolve_types_set_return_type {
