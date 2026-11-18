@@ -7,9 +7,8 @@ use duckdb_loadable_macros::AsRaw;
 /// Counts of positional fixed, `*args`, named-only, and `**kwargs` arguments, in that order.
 pub use crate::builder_helpers::ArgCount as ArgumentCounts;
 
-use crate::ffi_str::DuckDBStr;
 use crate::{Error, FromValue, ffi};
-use crate::{Result, check_api_call, error::DuckDBError, logical_type::LogicalType, value::Value};
+use crate::{Result, check_api_call, error::DuckDBError, logical_type::LogicalType, string_from_tuple, value::Value};
 
 /// The arguments of one call site, as seen by a bind callback.
 ///
@@ -82,7 +81,8 @@ impl<'a> BindArguments<'a> {
         check_api_call!(
             ffi::duckdb_v2_function_bind_get_arg_index,
             self.handle,
-            &name.into(),
+            name.as_ptr().cast(),
+            name.len() as u64,
             &mut index,
             &mut found
         )?;
@@ -116,15 +116,14 @@ impl BindArgument<'_> {
 
     /// Return the declared parameter name, the caller's name for `**kwargs`, or empty for `*args`.
     pub fn name(&self) -> Result<String> {
-        let str = check_api_call!(
+        check_api_call!(
             ffi::duckdb_v2_function_bind_get_arg_name,
             self.handle,
             self.index as u64,
-            RET
+            RET,
+            RET_2
         )
-        .map(DuckDBStr::from_raw)?;
-
-        Ok(str.as_str().unwrap_or_default().to_string())
+        .map(string_from_tuple)
     }
 
     /// Return the argument's resolved logical type.
