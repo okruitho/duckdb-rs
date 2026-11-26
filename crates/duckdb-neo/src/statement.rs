@@ -126,7 +126,7 @@ impl<'a> Statement<'a> {
             conn.raw(),
             self.handle,
             RET,
-            &mut out_parameters
+            &raw mut out_parameters
         )
         .map(|out_schema| SchemaBind {
             schema: Schema { handle: out_schema },

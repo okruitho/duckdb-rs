@@ -84,7 +84,7 @@ impl Schema {
             index as u64,
             RET,
             RET_2,
-            &mut out_type
+            &raw mut out_type
         )
         .map(|name| (str_from_tuple(name), out_type))
     }

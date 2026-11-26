@@ -104,7 +104,7 @@ impl Error {
             let mut ptr = std::ptr::null();
             let mut len = 0;
             // SAFETY: the caller supplies a live error handle.
-            if unsafe { ffi::duckdb_v2_error_info_get_text(*handle, &mut ptr, &mut len) }
+            if unsafe { ffi::duckdb_v2_error_info_get_text(*handle, &raw mut ptr, &raw mut len) }
                 == ffi::DUCKDB_V2_ERROR::DUCKDB_V2_ERROR_NONE
             {
                 // The borrowed text stays valid until the handle is destroyed below.

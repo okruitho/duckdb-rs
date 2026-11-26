@@ -143,7 +143,7 @@ impl Config<'_> {
             name.as_ptr().cast(),
             name.len() as u64,
             RET,
-            &mut scope
+            &raw mut scope
         )?;
 
         Ok((Value { handle }, scope.try_into()?))

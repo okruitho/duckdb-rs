@@ -136,7 +136,7 @@ impl<'link> FileSystem<'link> {
             path.as_ptr().cast(),
             path.len() as u64,
             Some(copy_path_callback),
-            &mut string as *mut String as *mut std::os::raw::c_void
+            (&raw mut string).cast::<std::os::raw::c_void>()
         )?;
 
         Ok(string)
@@ -152,7 +152,7 @@ impl<'link> FileSystem<'link> {
             path.as_ptr().cast(),
             path.len() as u64,
             Some(copy_glob_callback),
-            &mut items as *mut Vec<String> as *mut std::os::raw::c_void
+            (&raw mut items).cast::<std::os::raw::c_void>()
         )?;
 
         Ok(items)
@@ -347,7 +347,7 @@ impl File {
             self.handle,
             buffer.as_mut_ptr() as *mut std::ffi::c_void,
             buffer.len() as u64,
-            &mut bytes_read,
+            &raw mut bytes_read,
         )?;
 
         Ok(bytes_read as usize)
@@ -382,7 +382,7 @@ impl File {
             self.handle,
             buffer.as_ptr() as *const std::ffi::c_void,
             buffer.len() as u64,
-            &mut bytes_written,
+            &raw mut bytes_written,
         )?;
 
         Ok(bytes_written as usize)

@@ -167,7 +167,7 @@ impl LogicalType {
             index as u64,
             RET,
             RET_2,
-            &mut value
+            &raw mut value
         )
         .map(|name| (str_from_tuple(name), Value { handle: value }))
     }

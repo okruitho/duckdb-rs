@@ -83,8 +83,8 @@ impl<'a> BindArguments<'a> {
             self.handle,
             name.as_ptr().cast(),
             name.len() as u64,
-            &mut index,
-            &mut found
+            &raw mut index,
+            &raw mut found
         )?;
         Ok(found.then_some(index as usize))
     }

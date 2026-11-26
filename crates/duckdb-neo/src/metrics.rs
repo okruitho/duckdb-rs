@@ -77,7 +77,7 @@ impl<'a> QueryMetricsNode<'a> {
             self.raw(),
             name.as_ptr().cast(),
             name.len() as u64,
-            &mut value_ptr,
+            &raw mut value_ptr,
             RET
         )?;
 
