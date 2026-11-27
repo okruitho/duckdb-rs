@@ -18,37 +18,39 @@ use crate::{
     vector::{Unknown, Vector},
 };
 
-fn check_distinct(indices: &[usize]) -> Result<()> {
+#[inline]
+fn check_distinct<const N: usize>(indices: &[usize; N]) -> Result<()> {
     for (i, index) in indices.iter().enumerate() {
         if indices[..i].contains(index) {
-            return Err(crate::error::Error::invalid_parameter(format!(
-                "vector index {index} was requested more than once"
-            )));
+            return Err(duplicate_index(*index));
         }
     }
     Ok(())
 }
 
+#[cold]
+fn duplicate_index(index: usize) -> crate::error::Error {
+    crate::error::Error::invalid_parameter(format!("vector index {index} was requested more than once"))
+}
+
 /// Wrap every item in order, building the array in place.
 #[inline(always)]
 fn collect_array<I: Copy, V, const N: usize>(items: &[I; N], mut wrap: impl FnMut(I) -> Result<V>) -> Result<[V; N]> {
-    let mut vectors = [const { std::mem::MaybeUninit::<V>::uninit() }; N];
-    for written in 0..N {
-        match wrap(items[written]) {
-            Ok(vector) => {
-                vectors[written].write(vector);
-            }
+    let mut vectors = std::mem::MaybeUninit::<[V; N]>::uninit();
+    let slots = vectors.as_mut_ptr().cast::<V>();
+    for (written, &item) in items.iter().enumerate() {
+        match wrap(item) {
+            // SAFETY: `written < N` is in bounds of the array, and each slot is written once.
+            Ok(vector) => unsafe { slots.add(written).write(vector) },
             Err(error) => {
-                for vector in &mut vectors[..written] {
-                    // SAFETY: the slots before `written` were initialized above, and are dropped once.
-                    unsafe { vector.assume_init_drop() };
-                }
+                // SAFETY: the slots before `written` were initialized above, and are dropped once.
+                unsafe { std::ptr::slice_from_raw_parts_mut(slots, written).drop_in_place() };
                 return Err(error);
             }
         }
     }
-    // SAFETY: every slot was initialized, and `MaybeUninit<V>` has the layout of `V`.
-    Ok(unsafe { std::ptr::read(vectors.as_ptr().cast::<[V; N]>()) })
+    // SAFETY: every slot was initialized.
+    Ok(unsafe { vectors.assume_init() })
 }
 
 /// Input vectors and their row count for scalar and aggregate callbacks, and
