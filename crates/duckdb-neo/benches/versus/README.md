@@ -172,6 +172,8 @@ python3 scripts/neo_versus.py perf <family/case> --rows N [--lang rust|cpp|both]
 
 ## Findings
 
+[`REPORT.md`](REPORT.md) summarizes the results and the changes made to duckdb-neo because of them.
+
 Each family keeps `benches/versus/findings/<family>.md`: where the safe duckdb-neo API was slower, more
 awkward, or unable to express what the C++ variant does, with the profile lines or measurements that show
 it. These drive the improvements to duckdb-neo itself.
