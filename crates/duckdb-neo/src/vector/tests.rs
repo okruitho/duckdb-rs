@@ -666,6 +666,28 @@ fn vector_cast_keeps_cached_state() -> crate::Result<()> {
 }
 
 #[test]
+fn vector_writes_through_the_cached_view() -> crate::Result<()> {
+    let env = Environment::new()?;
+    let conn = env.open(StorageLocation::InMemory)?.connect()?;
+    let mut chunk = DataChunk::create(&conn, &[i64::logical_type(&conn)?], true)?;
+    let mut vector = chunk.get_vector_at_mut::<i64>(0)?;
+    assert!(vector.view.get().is_some());
+    vector.set_size(2)?;
+    assert!(
+        vector.view.get().is_some(),
+        "zeroing the new rows caches the resized view"
+    );
+    vector.writer()?.set(0, &1)?;
+    vector.writer()?.set_null(1)?;
+    assert!(vector.view.get().is_none(), "allocating the mask drops the view");
+    vector.set_size(4)?;
+    vector.writer()?.set(3, &4)?;
+    let rows: Vec<_> = vector.reader()?.iter().map(|value| value.copied()).collect();
+    assert_eq!(rows, [Some(1), None, Some(0), Some(4)]);
+    Ok(())
+}
+
+#[test]
 fn vector_writer_arena_rejects_read_only_vectors() -> crate::Result<()> {
     let env = Environment::new()?;
     let conn = env.open(StorageLocation::InMemory)?.connect()?;
@@ -2716,6 +2738,16 @@ fn test_make_constant_null_value() -> crate::Result<()> {
         .make_constant(Value::null(&conn, &types[0])?, 3)?;
 
     assert_eq!(vector.row_reader()?.iter().collect::<Vec<_>>(), vec![None; 3]);
+
+    // A value after a NULL constant gets a fresh, valid constant slot.
+    chunk.clear()?;
+    let vector = chunk
+        .get_vector_at_mut::<String>(0)?
+        .make_constant("a value longer than twelve bytes".value(&conn)?, 2)?;
+    assert_eq!(
+        vector.row_reader()?.iter().collect::<Vec<_>>(),
+        vec![Some("a value longer than twelve bytes"); 2]
+    );
     Ok(())
 }
 

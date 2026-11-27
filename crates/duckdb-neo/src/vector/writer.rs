@@ -1138,10 +1138,8 @@ fn check_same_bytes_type<S: NativeElement, T: NativeElement>() -> Result<()> {
 #[inline]
 fn writable_buffers<T: NativeElement>(vector: &Vector<'_, T>) -> Result<(*mut std::ffi::c_void, *mut u64)> {
     // A flat view borrows the buffers `get_data_mutable` and `flat_get_validity_mutable` return once the
-    // mask exists, so one call replaces both, and a missing mask stays unallocated. Copying the whole
-    // view into the cache would reload DuckDB's separate field stores as one, stalling store forwarding.
-    let view = check_api_call!(ffi::duckdb_v2_vector_get_view, vector.raw(), RET)?;
-    Ok((view.data.cast_mut(), view.validity.cast_mut()))
+    // mask exists, so the cached view replaces both calls, and a missing mask stays unallocated.
+    vector.flat_buffers()
 }
 
 fn writable_validity<T: NativeElement>(vector: &mut Vector<'_, T>) -> Result<*mut u64> {

@@ -499,6 +499,17 @@ impl<'a, T: NativeElement> Vector<'a, T> {
         Ok(Some(view))
     }
 
+    /// Return the data and validity buffers of flat storage from the cached view; validity is null without a mask.
+    #[inline]
+    pub(crate) fn flat_buffers(&self) -> Result<(*mut std::ffi::c_void, *mut u64)> {
+        if self.kind != StorageKind::Flat {
+            return Err(not_flat());
+        }
+        let view = self.view()?.expect("flat storage is readable");
+        let (data, validity) = view.buffers();
+        Ok((data.cast_mut(), validity.cast_mut()))
+    }
+
     /// Return the arena of writable output, fetched once per buffer state.
     pub(crate) fn arena(&mut self) -> Result<&Arena> {
         if self.heap.is_null() {

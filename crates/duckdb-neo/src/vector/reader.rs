@@ -79,6 +79,11 @@ impl CachedReader {
         };
         Self { view, storage }
     }
+
+    #[inline(always)]
+    pub(super) fn buffers(&self) -> (*const std::ffi::c_void, *const u64) {
+        (self.view.data, self.view.validity)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

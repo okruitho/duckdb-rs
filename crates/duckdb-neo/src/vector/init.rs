@@ -1,6 +1,6 @@
 //! Initialization of rows a resize exposes, so safe reads never see uninitialized storage.
 
-use super::{NativeElement, Vector, out_of_bounds};
+use super::{NativeElement, StorageKind, Vector, out_of_bounds};
 use crate::{
     Result, check_api_call, ffi,
     logical_type::{LogicalType, LogicalTypeID},
@@ -19,9 +19,13 @@ enum Fill {
     Null,
 }
 
-fn fill(logical_type: &LogicalType) -> Result<Fill> {
+fn fill(type_id: Option<LogicalTypeID>, logical_type: &LogicalType) -> Result<Fill> {
     use LogicalTypeID::*;
-    Ok(match logical_type.id()? {
+    let type_id = match type_id {
+        Some(type_id) => type_id,
+        None => logical_type.id()?,
+    };
+    Ok(match type_id {
         Boolean | TinyInt | UTinyInt => Fill::Zero(1),
         SmallInt | USmallInt => Fill::Zero(2),
         Integer | UInteger | Float | Date | SqlNull => Fill::Zero(4),
@@ -57,9 +61,13 @@ impl<T: NativeElement> Vector<'_, T> {
             return Ok(());
         }
         self.check_rows(end)?;
-        match fill(&self.logical_type)? {
+        match fill(self.type_id, &self.logical_type)? {
             Fill::Zero(size) => {
-                let data = check_api_call!(ffi::duckdb_v2_vector_get_data_mutable, self.handle, RET)?.cast::<u8>();
+                let data = match self.kind {
+                    StorageKind::Flat => self.flat_buffers()?.0,
+                    _ => check_api_call!(ffi::duckdb_v2_vector_get_data_mutable, self.handle, RET)?,
+                }
+                .cast::<u8>();
                 // SAFETY: the rows were reserved, and zero bytes are a valid value of this physical type.
                 unsafe { data.add(start * size).write_bytes(0, (end - start) * size) };
             }
@@ -122,7 +130,7 @@ impl<T: NativeElement> Vector<'_, T> {
         if self.children.is_some() {
             return Ok(None);
         }
-        Ok(match fill(&self.logical_type)? {
+        Ok(match fill(self.type_id, &self.logical_type)? {
             Fill::Zero(size) => Some(size),
             _ => None,
         })
