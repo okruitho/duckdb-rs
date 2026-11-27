@@ -114,13 +114,28 @@ Selected cases at their largest row count. Times are medians of the round 2 and 
 | `aggregate_num/window/running` | 2,000,000 | 2.12 | 2.03 | 1.05 | 286 → 220 ms | 141 → 210 ms |
 | `existing/int_sum/running` | 1,000,000 | 1.33 | 2.07 | 0.98 | 138 → 110 ms | 66.7 → 112 ms |
 
-Read the last two rows by their Rust times. The C++ runner is bimodal on streaming windows (its time for
-the same binary differs by up to 50% between processes; the extra time is inside DuckDB), so quick-mode
-ratios for these cases are not reliable. Confirmed with 5 repetitions at 100,000 rows on a quiet machine
-after all changes: `aggregate_num/window/running` 1.04, `existing/int_sum/running` 0.99,
-`existing/row_hash/running` 1.30, `table/repeat_row/count` 1.02, `table/grid/count` 1.07,
-`scalar_nested/list_of_points/project` 1.13, `scalar_nested/many_calls` 1.12,
-`existing/merge_struct/project` 1.16, `existing/dash_split/count` 1.11.
+Read the last two rows by their Rust times. On streaming windows (a running aggregate without `ORDER BY`,
+where DuckDB calls update and finalize once per row) the C++ runner's time is not stable on this machine:
+for the same source and query it measured about 6.7 ms, 9 ms and 11 ms per 100,000 rows in different
+sessions, steady within each session. A C++ runner rebuilt from the round 2 sources behaves the same as the
+current one, so it is not the binary; the cause was not found. The Rust runner stays within a few percent
+across sessions. The ratios of the single-argument streaming cases therefore depend on the session:
+
+| Case, 100,000 rows | Rust, round 2 | Rust, final | C++ (range seen) | Ratio now |
+| --- | --- | --- | --- | --- |
+| `existing/int_sum/running` | 14.1 ms | 11.0 to 11.5 ms | 6.7 to 11.3 ms | 0.99 to 1.23 in the last two sessions; 1.6 against the fastest C++ time seen |
+| `aggregate_num/window/running` | 14.4 ms | 10.7 to 11.0 ms | 6.6 to 10.3 ms | 1.04 to 1.28; 1.6 against the fastest C++ time seen |
+| `existing/row_hash/running` | 39.1 ms | 22.5 to 22.7 ms | 17.0 to 17.9 ms | 1.30 to 1.33 |
+| `aggregate_heap/top3/running` | 7.3 ms | 6.7 to 6.8 ms | 6.7 to 6.9 ms | 1.00 |
+
+What is solid is the Rust time: 22% less for the single-argument running aggregates and 42% less for
+`row_hash`. The round 2 ratios of about 2.0 for `int_sum/running` and `window/running` were taken while the
+C++ runner was in its fastest regime, so part of the apparent improvement to parity is the C++ control
+moving, not duckdb-neo.
+
+Confirmed with 5 repetitions at 100,000 rows on a quiet machine after all changes:
+`table/repeat_row/count` 1.02, `table/grid/count` 1.07, `scalar_nested/list_of_points/project` 1.13,
+`scalar_nested/many_calls` 1.12, `existing/merge_struct/project` 1.16, `existing/dash_split/count` 1.11.
 
 ## Changes to duckdb-neo
 
@@ -224,7 +239,7 @@ merged. All new public API is safe to call.
 Attributable to duckdb-neo:
 
 - **Per-callback cost**, about 37 C API calls per row against 22 for `row_hash` over a running window
-  (1.30x). Three of the six calls per argument fetch, read and destroy an owned copy of the logical type
+  (1.30x), and 25 against 16 for `int_sum` (1.0x to 1.6x depending on the C++ regime, see above). Three of the six calls per argument fetch, read and destroy an owned copy of the logical type
   only to validate it. A C API getter for a vector's type id would remove them.
 - **`merge_struct`** (1.10 to 1.19x): MAP and UNION row writers; an append-style MAP writer was not built.
 - **Nested readers** (`dot3`, `point_norm`, `list_sum`: 1.12 to 1.16x): ARRAY and struct readers re-test
