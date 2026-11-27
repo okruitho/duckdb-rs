@@ -479,15 +479,14 @@ impl<'a> DataChunk<'a> {
     /// Take ownership of `handle`, destroying it if wrapping fails.
     pub(crate) fn new(handle: ffi::duckdb_v2_data_chunk_handle, is_writable: bool) -> Result<Self> {
         let owner = ChunkOwner { handle, instance: None };
-        Self::wrap(handle, is_writable, Some(owner))
+        let mut chunk = Self::borrowed(handle, is_writable)?;
+        chunk.owner = Some(owner);
+        Ok(chunk)
     }
 
     /// Borrow `handle`, which its owner keeps alive and destroys.
+    #[inline(always)]
     pub(crate) fn borrowed(handle: ffi::duckdb_v2_data_chunk_handle, is_writable: bool) -> Result<Self> {
-        Self::wrap(handle, is_writable, None)
-    }
-
-    fn wrap(handle: ffi::duckdb_v2_data_chunk_handle, is_writable: bool, owner: Option<ChunkOwner>) -> Result<Self> {
         let count: ffi::idx_t = check_api_call!(ffi::duckdb_v2_data_chunk_get_vector_count, handle, RET)?;
         let access = if is_writable {
             Access::Writable
@@ -502,7 +501,7 @@ impl<'a> DataChunk<'a> {
         Ok(Self {
             handle,
             vectors: VectorCollection::with_handles(handles, access, RowCount::Chunk(handle)),
-            owner,
+            owner: None,
             _marker: std::marker::PhantomData,
         })
     }

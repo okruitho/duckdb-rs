@@ -217,8 +217,10 @@ impl<'a, T: NativeElement> Vector<'a, T> {
         };
 
         let children = children(*handle, type_id, access)?;
+        // Validated before the wrapper is built, so it is built in place instead of copied.
+        validate::<T>(type_id, &logical_type, children.as_deref())?;
 
-        let vector = Self {
+        Ok(Self {
             handle: *handle,
             logical_type,
             type_id,
@@ -231,9 +233,36 @@ impl<'a, T: NativeElement> Vector<'a, T> {
             details: OnceCell::new(),
             _chunk: PhantomData,
             _type: PhantomData,
-        };
-        vector.validate_as::<T>()?;
-        Ok(vector)
+        })
+    }
+}
+
+#[inline(always)]
+fn validate<T: NativeElement>(
+    type_id: Option<LogicalTypeID>,
+    logical_type: &LogicalType,
+    children: Option<&VectorCollection>,
+) -> Result<()> {
+    if T::VALIDATES_BY_ID && type_id == Some(T::TYPE_ID) {
+        return Ok(());
+    }
+    validate_slow::<T>(logical_type, children)
+}
+
+fn validate_slow<T: NativeElement>(logical_type: &LogicalType, children: Option<&VectorCollection>) -> Result<()> {
+    match T::validate(logical_type, children) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Error::invalid_input(format!(
+            "Vector logical type mismatch: expected {:?}, got {:?}",
+            T::TYPE_ID,
+            logical_type.to_text()?
+        ))),
+        Err(e) => Err(Error::invalid_input(format!(
+            "Vector logical type validation failed: expected {:?}, got {:?}: {}",
+            T::TYPE_ID,
+            logical_type.to_text()?,
+            e.message
+        ))),
     }
 }
 
@@ -569,27 +598,7 @@ impl<'a, T: NativeElement> Vector<'a, T> {
 
     #[inline]
     pub(crate) fn validate_as<U: NativeElement>(&self) -> Result<()> {
-        if U::VALIDATES_BY_ID && self.type_id == Some(U::TYPE_ID) {
-            return Ok(());
-        }
-        self.validate_slow::<U>()
-    }
-
-    fn validate_slow<U: NativeElement>(&self) -> Result<()> {
-        match U::validate(self.logical_type(), self.children.as_deref()) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(Error::invalid_input(format!(
-                "Vector logical type mismatch: expected {:?}, got {:?}",
-                U::TYPE_ID,
-                self.logical_type.to_text()?
-            ))),
-            Err(e) => Err(Error::invalid_input(format!(
-                "Vector logical type validation failed: expected {:?}, got {:?}: {}",
-                U::TYPE_ID,
-                self.logical_type.to_text()?,
-                e.message
-            ))),
-        }
+        validate::<U>(self.type_id, &self.logical_type, self.children.as_deref())
     }
 
     /// # Safety
@@ -726,7 +735,10 @@ impl<'a, T: NativeElement> Vector<'a, T> {
             count as u64
         )?;
 
-        check_api_call!(ffi::duckdb_v2_vector_constant_set_valid, self.handle, !value.is_null()?)?;
+        // A non-NULL value already makes the fresh constant valid.
+        if value.is_null()? {
+            check_api_call!(ffi::duckdb_v2_vector_constant_set_valid, self.handle, false)?;
+        }
 
         // The constant keeps the logical type but replaces the buffer that owned any child vectors.
         let had_children = self.children.take().is_some();
