@@ -100,6 +100,8 @@ impl<T: Display + Send + Sync + 'static> AggregateCallbacks for BasicAggregate<T
         collection: &mut VectorCollection,
         mut states: States<'_, Self::StateItem>,
     ) -> crate::Result<()> {
+        // The argument count is fetched only on request.
+        assert_eq!(collection.col_count(), 1);
         let vec = collection.get_vector_at::<i32>(0)?;
 
         for (i, val) in vec.reader()?.iter().enumerate() {

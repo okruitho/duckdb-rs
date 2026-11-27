@@ -90,6 +90,20 @@ fn exec_arg(info: *mut std::ffi::c_void, index: usize) -> Result<ffi::duckdb_v2_
     )
 }
 
+fn exec_arg_count(info: *mut std::ffi::c_void) -> Result<usize> {
+    let count = ArgCount::from_func(|pf, pv, nf, nv| {
+        check_api_call!(
+            ffi::duckdb_v2_scalar_function_exec_get_arg_count,
+            info.cast(),
+            pf,
+            pv,
+            nf,
+            nv
+        )
+    })?;
+    Ok(count.total())
+}
+
 fn exec_callback<T: ScalarCallbacks>(
     context: &Context,
     info: ffi::duckdb_v2_scalar_function_exec_info_handle,
@@ -103,17 +117,14 @@ fn exec_callback<T: ScalarCallbacks>(
     let result_handle = check_api_call!(ffi::duckdb_v2_scalar_function_exec_get_result, info, RET)?;
     let result_vec = Vector::from_handle(&result_handle, Access::Writable)?;
 
-    let arg_count = ArgCount::from_func(|pf, pv, nf, nv| {
-        check_api_call!(ffi::duckdb_v2_scalar_function_exec_get_arg_count, info, pf, pv, nf, nv)
-    })?;
     let row_count = check_api_call!(ffi::duckdb_v2_scalar_function_exec_get_row_count, info, RET)? as usize;
 
     // SAFETY: DuckDB keeps the exec info and its arguments alive until this callback returns.
     let mut collection = unsafe {
         VectorCollection::arguments(
             info.cast(),
-            arg_count.total(),
             exec_arg,
+            exec_arg_count,
             Access::Exclusive,
             RowCount::Fixed(row_count),
         )

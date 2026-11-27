@@ -254,23 +254,12 @@ fn update_callback<T: AggregateCallbacks>(info: ffi::duckdb_v2_aggregate_functio
 
     let row_count = check_api_call!(ffi::duckdb_v2_aggregate_function_update_get_row_count, info, RET)? as usize;
 
-    let arg_count = ArgCount::from_func(|pf, pv, nf, nv| {
-        check_api_call!(
-            ffi::duckdb_v2_aggregate_function_update_get_arg_count,
-            info,
-            pf,
-            pv,
-            nf,
-            nv
-        )
-    })?;
-
     // SAFETY: DuckDB keeps the update info and its arguments alive until this callback returns.
     let mut vector_collection = unsafe {
         VectorCollection::arguments(
             info.cast(),
-            arg_count.total(),
             update_arg,
+            update_arg_count,
             Access::Exclusive,
             RowCount::Fixed(row_count),
         )
@@ -285,6 +274,20 @@ fn update_callback<T: AggregateCallbacks>(info: ffi::duckdb_v2_aggregate_functio
     let states: States<'_, T::StateItem> = unsafe { States::new(states_slice) };
 
     T::update(user_data, bind_data, &mut vector_collection, states)
+}
+
+fn update_arg_count(info: *mut std::ffi::c_void) -> Result<usize> {
+    let count = ArgCount::from_func(|pf, pv, nf, nv| {
+        check_api_call!(
+            ffi::duckdb_v2_aggregate_function_update_get_arg_count,
+            info.cast(),
+            pf,
+            pv,
+            nf,
+            nv
+        )
+    })?;
+    Ok(count.total())
 }
 
 fn update_arg(info: *mut std::ffi::c_void, index: usize) -> Result<ffi::duckdb_v2_vector_handle> {

@@ -29,12 +29,12 @@ fn check_distinct(indices: &[usize]) -> Result<()> {
     Ok(())
 }
 
-/// Wrap every index in order, building the array in place.
+/// Wrap every item in order, building the array in place.
 #[inline(always)]
-fn collect_array<V, const N: usize>(indices: &[usize; N], mut wrap: impl FnMut(usize) -> Result<V>) -> Result<[V; N]> {
+fn collect_array<I: Copy, V, const N: usize>(items: &[I; N], mut wrap: impl FnMut(I) -> Result<V>) -> Result<[V; N]> {
     let mut vectors = [const { std::mem::MaybeUninit::<V>::uninit() }; N];
     for written in 0..N {
-        match wrap(indices[written]) {
+        match wrap(items[written]) {
             Ok(vector) => {
                 vectors[written].write(vector);
             }
@@ -71,6 +71,9 @@ pub struct VectorCollection {
 /// Returns the handle of a callback's argument `index` from the callback's info handle.
 pub(crate) type GetArgument = fn(*mut c_void, usize) -> Result<ffi::duckdb_v2_vector_handle>;
 
+/// Returns the number of a callback's arguments from the callback's info handle.
+pub(crate) type GetArgumentCount = fn(*mut c_void) -> Result<usize>;
+
 /// Where a [`VectorCollection`] finds the handles of its vectors.
 #[derive(Debug)]
 enum Handles {
@@ -79,22 +82,31 @@ enum Handles {
     /// A callback's arguments, fetched from DuckDB on access instead of copied into an array.
     Arguments {
         info: *mut c_void,
-        count: usize,
         get: GetArgument,
+        get_count: GetArgumentCount,
+        count: OnceCell<usize>,
     },
     /// A data chunk's vectors, fetched from DuckDB on access.
     Chunk {
         chunk: ffi::duckdb_v2_data_chunk_handle,
-        count: usize,
+        count: OnceCell<usize>,
     },
 }
 
 impl Handles {
+    /// The number of vectors, fetched on first use: DuckDB checks indices itself, so accessors do not need it.
     fn len(&self) -> usize {
-        match self {
-            Self::Fetched(handles) => handles.len(),
-            Self::Arguments { count, .. } | Self::Chunk { count, .. } => *count,
-        }
+        let fetched = match self {
+            Self::Fetched(handles) => return handles.len(),
+            Self::Arguments {
+                info, get_count, count, ..
+            } => count.get_or_init(|| get_count(*info).expect("DuckDB reports the argument count of a callback")),
+            Self::Chunk { chunk, count } => count.get_or_init(|| {
+                check_api_call!(ffi::duckdb_v2_data_chunk_get_vector_count, *chunk, RET)
+                    .expect("DuckDB reports the vector count of a live chunk") as usize
+            }),
+        };
+        *fetched
     }
 
     fn get(&self, index: usize) -> Result<ffi::duckdb_v2_vector_handle> {
@@ -128,18 +140,25 @@ impl VectorCollection {
         Self::new(handles, access, RowCount::FirstVector)
     }
 
-    /// Collect a callback's `count` arguments, fetching each handle with `get(info, index)` on access.
+    /// Collect a callback's arguments, fetching each handle with `get(info, index)` on access, and
+    /// their number with `get_count(info)` only when needed.
     ///
     /// # Safety
     /// `info` must stay valid, and keep its arguments alive, for the lifetime of the collection.
     pub(crate) unsafe fn arguments(
         info: *mut c_void,
-        count: usize,
         get: GetArgument,
+        get_count: GetArgumentCount,
         access: Access,
         rows: RowCount,
     ) -> Self {
-        Self::with_handles(Handles::Arguments { info, count, get }, access, rows)
+        let handles = Handles::Arguments {
+            info,
+            get,
+            get_count,
+            count: OnceCell::new(),
+        };
+        Self::with_handles(handles, access, rows)
     }
 
     fn with_handles(handles: Handles, access: Access, rows: RowCount) -> Self {
@@ -154,6 +173,17 @@ impl VectorCollection {
     #[inline(always)]
     fn wrap<T: NativeElement>(&self, index: usize, access: Access) -> Result<Vector<'static, T>> {
         Vector::from_handle(&self.handles.get(index)?, access)
+    }
+
+    /// Return the handle at `index`, panicking as the accessors document when it is out of range.
+    #[inline(always)]
+    fn handle_at(&self, index: usize) -> Result<ffi::duckdb_v2_vector_handle> {
+        match &self.handles {
+            Handles::Fetched(_) => self.check_index(index),
+            // DuckDB rejects the index; the count only tells that apart from other failures.
+            Handles::Arguments { .. } | Handles::Chunk { .. } => {}
+        }
+        self.handles.get(index).inspect_err(|_| self.check_index(index))
     }
 
     fn cache(&self) -> &[OnceCell<Vector<'static, Unknown>>] {
@@ -243,9 +273,9 @@ impl VectorCollection {
     ///
     /// Panics if `index` is out of range.
     pub fn get_untyped_vector_at_mut(&mut self, index: usize) -> Result<Vector<'_, Unknown>> {
-        self.check_index(index);
+        let handle = self.handle_at(index)?;
         self.evict(index);
-        self.wrap(index, self.access)
+        Vector::from_handle(&handle, self.access)
     }
 
     /// Return a read-only view of the vector at `index`, narrowed to `T`.
@@ -269,9 +299,9 @@ impl VectorCollection {
     ///
     /// Panics if `index` is out of range.
     pub fn get_vector_at_mut<T: NativeElement>(&mut self, index: usize) -> Result<Vector<'_, T>> {
-        self.check_index(index);
+        let handle = self.handle_at(index)?;
         self.evict(index);
-        self.wrap(index, self.access)
+        Vector::from_handle(&handle, self.access)
     }
 
     /// Return the vectors at distinct `indices`, borrowed mutably at the same time.
@@ -282,14 +312,15 @@ impl VectorCollection {
     ///
     /// Panics if an index is out of range.
     pub fn get_vector_array_mut<const N: usize>(&mut self, indices: [usize; N]) -> Result<[Vector<'_, Unknown>; N]> {
-        for &index in &indices {
-            self.check_index(index);
+        let mut handles = [std::ptr::null_mut(); N];
+        for (handle, &index) in handles.iter_mut().zip(&indices) {
+            *handle = self.handle_at(index)?;
         }
         check_distinct(&indices)?;
         for &index in &indices {
             self.evict(index);
         }
-        collect_array(&indices, |index| self.wrap(index, self.access))
+        collect_array(&handles, |handle| Vector::from_handle(&handle, self.access))
     }
 
     /// Return the number of vectors, which is the column count.
@@ -487,7 +518,6 @@ impl<'a> DataChunk<'a> {
     /// Borrow `handle`, which its owner keeps alive and destroys.
     #[inline(always)]
     pub(crate) fn borrowed(handle: ffi::duckdb_v2_data_chunk_handle, is_writable: bool) -> Result<Self> {
-        let count: ffi::idx_t = check_api_call!(ffi::duckdb_v2_data_chunk_get_vector_count, handle, RET)?;
         let access = if is_writable {
             Access::Writable
         } else {
@@ -495,7 +525,7 @@ impl<'a> DataChunk<'a> {
         };
         let handles = Handles::Chunk {
             chunk: handle,
-            count: count as usize,
+            count: OnceCell::new(),
         };
 
         Ok(Self {
@@ -593,8 +623,7 @@ impl<'a> DataChunk<'a> {
     }
 
     pub(crate) fn get_vector_handle_at(&self, index: usize) -> Result<ffi::duckdb_v2_vector_handle> {
-        self.vectors.check_index(index);
-        self.vectors.handles.get(index)
+        self.vectors.handle_at(index)
     }
 
     /// Drop cached views after DuckDB changed the chunk's vectors.
@@ -798,6 +827,91 @@ mod tests {
         Ok(())
     }
 
+    fn panic_text(panic: Box<dyn std::any::Any + Send>) -> String {
+        panic.downcast::<String>().map(|text| *text).unwrap_or_default()
+    }
+
+    #[test]
+    fn test_chunk_indices_are_checked_without_an_upfront_count() -> crate::Result<()> {
+        let env = Environment::new()?;
+        let conn = env.open(StorageLocation::InMemory)?.connect()?;
+        let types = [i32::logical_type(&conn)?, i64::logical_type(&conn)?];
+        let mut chunk = DataChunk::create(&conn, &types, true)?;
+        assert!(chunk.get_vector_at_mut::<i64>(1).is_ok());
+        assert!(
+            chunk.get_vector_at_mut::<i32>(1).is_err(),
+            "a type mismatch stays an error"
+        );
+        for index in [2, usize::MAX] {
+            let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = chunk.get_vector_at_mut::<i32>(index);
+            }))
+            .expect_err("out of range");
+            assert_eq!(
+                panic_text(panic),
+                format!("vector index {index} is out of range for 2 vectors")
+            );
+        }
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = chunk.get_vector_array_mut([0, 2]);
+        }))
+        .expect_err("out of range");
+        assert_eq!(panic_text(panic), "vector index 2 is out of range for 2 vectors");
+        assert!(chunk.get_vector_array_mut([1, 1]).is_err());
+        let [a, b] = chunk.get_vector_array_mut([1, 0])?;
+        assert_eq!(
+            (a.logical_type().id()?, b.logical_type().id()?),
+            (
+                crate::logical_type::LogicalTypeID::BigInt,
+                crate::logical_type::LogicalTypeID::Integer
+            )
+        );
+        assert_eq!(chunk.col_count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn test_callback_arguments_are_checked_without_an_upfront_count() -> crate::Result<()> {
+        let env = Environment::new()?;
+        let conn = env.open(StorageLocation::InMemory)?.connect()?;
+        MicroScalar::with_signature(
+            "second_argument",
+            SignatureBuilder::new()
+                .param(FunctionParameter::new::<i32>("a"))
+                .param(FunctionParameter::new::<i32>("b"))
+                .return_type(i32::logical_type(&conn)?),
+            |_, input, output: Vector<'_, i32>| {
+                let index = input
+                    .get_vector_at::<i32>(0)?
+                    .reader()?
+                    .get(0)?
+                    .map_or(0, |index| *index as usize);
+                drop(input.get_vector_at_mut::<i32>(index)?);
+                assert_eq!(input.col_count(), 2);
+                let mut output = output;
+                output.set_size(1)?;
+                output.writer()?.set(0, &(index as i32))?;
+                Ok(())
+            },
+        )
+        .register(&conn)?;
+        let mut result = conn.query("SELECT second_argument(1, 2)", crate::Parameters::None)?;
+        let chunk = result.next_chunk()?.expect("one chunk");
+        assert_eq!(chunk.get_vector_at::<i32>(0)?.reader()?.get(0)?, Some(&1));
+        drop(chunk);
+        drop(result);
+        let error = conn
+            .query("SELECT second_argument(2, 2)", crate::Parameters::None)
+            .and_then(|mut result| result.next_chunk().map(|_| ()))
+            .expect_err("index 2 is out of range");
+        assert!(
+            error.message.contains("vector index 2 is out of range for 2 vectors"),
+            "{}",
+            error.message
+        );
+        Ok(())
+    }
+
     #[test]
     fn test_collect_array_drops_each_wrapped_item_once() {
         use std::cell::Cell;
@@ -826,7 +940,7 @@ mod tests {
         drop(vectors);
         assert_eq!(drops.get(), 3);
 
-        let empty: [Counted<'_>; 0] = super::collect_array(&[], |_| unreachable!("no index")).unwrap();
+        let empty: [Counted<'_>; 0] = super::collect_array(&[0usize; 0], |_| unreachable!("no index")).unwrap();
         assert_eq!(empty.len(), 0);
 
         // A panic leaks the items wrapped before it instead of dropping them.
@@ -850,6 +964,9 @@ mod tests {
             // SAFETY: the test passes a live array of the collection's argument count.
             let handles = unsafe { &*info.cast::<[crate::ffi::duckdb_v2_vector_handle; 2]>() };
             Ok(handles[index])
+        }
+        fn two(_: *mut std::ffi::c_void) -> crate::Result<usize> {
+            Ok(2)
         }
         fn fail(_: *mut std::ffi::c_void, _: usize) -> crate::Result<crate::ffi::duckdb_v2_vector_handle> {
             Err(crate::Error::invalid_input("no argument"))
@@ -876,7 +993,8 @@ mod tests {
         let info = (&mut handles as *mut [crate::ffi::duckdb_v2_vector_handle; 2]).cast();
 
         // SAFETY: `handles` and `chunk` outlive the collection.
-        let mut arguments = unsafe { VectorCollection::arguments(info, 2, get, Access::Exclusive, RowCount::Fixed(1)) };
+        let mut arguments =
+            unsafe { VectorCollection::arguments(info, get, two, Access::Exclusive, RowCount::Fixed(1)) };
         assert_eq!((arguments.col_count(), arguments.row_count()?), (2, 1));
         // Mutable access before any shared access, then shared, then mutable again.
         assert_eq!(arguments.get_vector_at_mut::<i64>(1)?.reader()?.get(0)?, Some(&20));
@@ -890,15 +1008,16 @@ mod tests {
         assert_eq!(second.cast::<i64>()?.reader()?.get(0)?, Some(&20));
 
         // SAFETY: the getter never reads `info`.
-        let mut failing = unsafe { VectorCollection::arguments(info, 2, fail, Access::Exclusive, RowCount::Fixed(1)) };
+        let mut failing =
+            unsafe { VectorCollection::arguments(info, fail, two, Access::Exclusive, RowCount::Fixed(1)) };
         assert!(failing.get_vector_at::<i64>(0).is_err());
         assert!(failing.get_vector_at_mut::<i64>(1).is_err());
         assert!(failing.get_vector_array_mut([0, 1]).is_err());
 
-        // A failure after the first vector drops the vectors wrapped so far and reports the error.
+        // A failure for a later vector reports the error before any vector is wrapped.
         // SAFETY: `handles` and `chunk` outlive the collection.
         let mut partial =
-            unsafe { VectorCollection::arguments(info, 2, fail_second, Access::Exclusive, RowCount::Fixed(1)) };
+            unsafe { VectorCollection::arguments(info, fail_second, two, Access::Exclusive, RowCount::Fixed(1)) };
         let error = partial.get_vector_array_mut([0, 1]).unwrap_err();
         assert!(error.message.contains("no second argument"), "{error}");
         let [first] = partial.get_vector_array_mut([0])?;
