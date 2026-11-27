@@ -31,10 +31,10 @@ fn check_distinct(indices: &[usize]) -> Result<()> {
 
 /// Wrap every index in order, building the array in place.
 #[inline(always)]
-fn collect_array<V, const N: usize>(indices: [usize; N], mut wrap: impl FnMut(usize) -> Result<V>) -> Result<[V; N]> {
+fn collect_array<V, const N: usize>(indices: &[usize; N], mut wrap: impl FnMut(usize) -> Result<V>) -> Result<[V; N]> {
     let mut vectors = [const { std::mem::MaybeUninit::<V>::uninit() }; N];
-    for (written, index) in indices.into_iter().enumerate() {
-        match wrap(index) {
+    for written in 0..N {
+        match wrap(indices[written]) {
             Ok(vector) => {
                 vectors[written].write(vector);
             }
@@ -151,6 +151,7 @@ impl VectorCollection {
         }
     }
 
+    #[inline(always)]
     fn wrap<T: NativeElement>(&self, index: usize, access: Access) -> Result<Vector<'static, T>> {
         Vector::from_handle(&self.handles.get(index)?, access)
     }
@@ -196,6 +197,7 @@ impl VectorCollection {
     }
 
     /// Drop the cached view of `index`, which a mutable wrapper may reshape.
+    #[inline]
     fn evict(&mut self, index: usize) {
         if let Some(cache) = self.cache_if_used() {
             cache[index].take();
@@ -280,14 +282,14 @@ impl VectorCollection {
     ///
     /// Panics if an index is out of range.
     pub fn get_vector_array_mut<const N: usize>(&mut self, indices: [usize; N]) -> Result<[Vector<'_, Unknown>; N]> {
-        for index in indices {
+        for &index in &indices {
             self.check_index(index);
         }
         check_distinct(&indices)?;
-        for index in indices {
+        for &index in &indices {
             self.evict(index);
         }
-        collect_array(indices, |index| self.wrap(index, self.access))
+        collect_array(&indices, |index| self.wrap(index, self.access))
     }
 
     /// Return the number of vectors, which is the column count.
@@ -811,7 +813,7 @@ mod tests {
         let drops = Cell::new(0);
         for failing in 0..4 {
             drops.set(0);
-            let result = super::collect_array([0, 1, 2, 3], |index| match index == failing {
+            let result = super::collect_array(&[0, 1, 2, 3], |index| match index == failing {
                 true => Err(crate::Error::invalid_input("failed")),
                 false => Ok(Counted(&drops)),
             });
@@ -820,18 +822,18 @@ mod tests {
         }
 
         drops.set(0);
-        let vectors = super::collect_array([0, 1, 2], |_| Ok(Counted(&drops))).unwrap();
+        let vectors = super::collect_array(&[0, 1, 2], |_| Ok(Counted(&drops))).unwrap();
         assert_eq!(drops.get(), 0);
         drop(vectors);
         assert_eq!(drops.get(), 3);
 
-        let empty: [Counted<'_>; 0] = super::collect_array([], |_| unreachable!("no index")).unwrap();
+        let empty: [Counted<'_>; 0] = super::collect_array(&[], |_| unreachable!("no index")).unwrap();
         assert_eq!(empty.len(), 0);
 
         // A panic leaks the items wrapped before it instead of dropping them.
         drops.set(0);
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            super::collect_array([0, 1, 2], |index| match index {
+            super::collect_array(&[0, 1, 2], |index| match index {
                 2 => panic!("wrap panicked"),
                 _ => Ok(Counted(&drops)),
             })

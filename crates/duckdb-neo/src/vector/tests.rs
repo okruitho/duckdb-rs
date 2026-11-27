@@ -49,6 +49,61 @@ fn vector_from_handle_rejects_type_mismatches() -> crate::Result<()> {
     Ok(())
 }
 
+fn view_probe_scalar(_ctx: &Context, input: &mut VectorCollection, output: Vector<'_, i32>) -> crate::Result<()> {
+    let rows = input.row_count()?;
+    let mut vector = input.get_vector_at_mut::<i32>(0)?;
+    // Readable storage is wrapped with its view; OTHER storage reports its size without one.
+    let kind = vector.storage_kind();
+    assert_eq!(vector.view.get().is_some(), kind != StorageKind::Other, "{kind:?}");
+    assert_eq!(vector.len(), rows, "{kind:?}");
+    if kind == StorageKind::Other {
+        vector.flatten()?;
+        assert!(vector.view.get().is_some());
+        assert_eq!(vector.len(), rows);
+    }
+    let mut output = output;
+    output.set_size(rows)?;
+    let mut writer = output.writer()?;
+    for (row, value) in vector.reader()?.iter().enumerate() {
+        writer.set_option(row, value)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn vector_from_handle_takes_len_and_view_from_readable_storage() -> crate::Result<()> {
+    let env = Environment::new()?;
+    let conn = env.open(StorageLocation::InMemory)?.connect()?;
+    MicroScalar::with_signature(
+        "view_probe",
+        SignatureBuilder::new()
+            .param(FunctionParameter::new::<i32>("in"))
+            .return_type(i32::logical_type(&conn)?),
+        view_probe_scalar,
+    )
+    .register(&conn)?;
+    // FLAT, CONSTANT, DICTIONARY and SEQUENCE chunks, with NULLs, then an empty input.
+    let mut result = conn.query(
+        "SELECT count(*) FILTER (view_probe(test_vector) IS DISTINCT FROM test_vector), count(*) \
+         FROM test_vector_types(NULL::INTEGER)",
+        Parameters::None,
+    )?;
+    let chunk = result.next_chunk()?.expect("one chunk");
+    assert_eq!(chunk.get_vector_at::<i64>(0)?.reader()?.get(0)?, Some(&0));
+    assert!(
+        chunk
+            .get_vector_at::<i64>(1)?
+            .reader()?
+            .get(0)?
+            .is_some_and(|count| *count > 4)
+    );
+    drop(chunk);
+    drop(result);
+    let mut result = conn.query("SELECT view_probe(v::INTEGER) FROM range(0) r(v)", Parameters::None)?;
+    assert!(result.next_chunk()?.is_none_or(|chunk| chunk.row_count().unwrap() == 0));
+    Ok(())
+}
+
 #[test]
 fn vector_from_handle_fetches_children_only_for_nested_types() -> crate::Result<()> {
     let env = Environment::new()?;
@@ -494,7 +549,7 @@ fn vector_writer_arena_writes_strings() -> crate::Result<()> {
         // SAFETY: Clearing a VARCHAR row's validity has no descendant requirements.
         unsafe { writer.validity_mut()?[0] &= !(1 << 1) };
     }
-    assert!(vector.heap.is_some());
+    assert!(!vector.heap.is_null());
     let reader = vector.row_reader()?;
     for (index, value) in values.iter().enumerate() {
         assert_eq!(reader.get(index)?, (index != 1).then_some(*value));
@@ -569,15 +624,44 @@ fn vector_byte_writes_acquire_arena_only_for_long_values() -> crate::Result<()> 
     vector.row_writer()?.set(0, "")?;
     vector.row_writer()?.set(1, "123456789012")?;
     vector.row_writer()?.set_null(2)?;
-    assert!(vector.heap.is_none());
+    assert!(vector.heap.is_null());
     let reader = vector.row_reader()?;
     assert_eq!(reader.get(0)?, Some(""));
     assert_eq!(reader.get(1)?, Some("123456789012"));
     assert_eq!(reader.get(2)?, None);
 
     vector.row_writer()?.set(3, "1234567890123")?;
-    assert!(vector.heap.is_some());
+    assert!(!vector.heap.is_null());
     assert_eq!(vector.row_reader()?.get(3)?, Some("1234567890123"));
+    Ok(())
+}
+
+#[test]
+fn vector_cast_keeps_cached_state() -> crate::Result<()> {
+    let env = Environment::new()?;
+    let conn = env.open(StorageLocation::InMemory)?.connect()?;
+    let types = [List::<String>::logical_type(&conn)?];
+    let mut chunk = DataChunk::create(&conn, &types, true)?;
+    let mut list = chunk.get_vector_at_mut::<List<String>>(0)?;
+    list.set_size(1)?;
+    list.resize_list_child(1)?;
+    list.writer()?.set(0, &ListIndex::new(0, 1))?;
+    {
+        let mut children = list.children_mut().expect("LIST has a child");
+        let mut child = children.get_vector_at_mut::<String>(0)?;
+        child.writer()?.set(0, "a string longer than twelve bytes")?;
+        let (heap, viewed) = (child.heap, child.view.get().is_some());
+        assert!(!heap.is_null());
+        let child = child.0.cast_unchecked::<super::Unknown>().cast::<String>()?;
+        assert_eq!((child.heap, child.view.get().is_some()), (heap, viewed));
+        assert_eq!(child.reader()?.get(0)?, Some("a string longer than twelve bytes"));
+    }
+    let _ = list.reader()?;
+    let list = list.cast_unchecked::<super::Unknown>().cast::<List<String>>()?;
+    assert!(list.view.get().is_some());
+    assert_eq!(list.children().map(VectorCollection::col_count), Some(1));
+    let values: Vec<_> = list.row_reader()?.get(0)?.expect("valid row").iter().collect();
+    assert_eq!(values, [Some("a string longer than twelve bytes")]);
     Ok(())
 }
 
@@ -589,7 +673,7 @@ fn vector_writer_arena_rejects_read_only_vectors() -> crate::Result<()> {
     let mut shared = super::Vector::<String>::from_handle(&chunk.get_vector_handle_at(0)?, super::Access::Shared)?;
     let error = shared.writer().expect_err("shared input");
     assert!(error.message.contains("not writable"), "{}", error.message);
-    assert!(shared.heap.is_none());
+    assert!(shared.heap.is_null());
     Ok(())
 }
 
@@ -743,7 +827,7 @@ fn vector_byte_writes_check_bounds_before_allocating() -> crate::Result<()> {
     for index in [1, usize::MAX] {
         assert!(vector.row_writer()?.set(index, value).is_err());
         assert!(vector.row_writer()?.set_null(index).is_err());
-        assert!(vector.heap.is_none());
+        assert!(vector.heap.is_null());
         assert_eq!(vector.row_reader()?.get(0)?, None);
     }
     vector.row_writer()?.set(0, value)?;

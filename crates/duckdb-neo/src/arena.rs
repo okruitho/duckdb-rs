@@ -3,6 +3,7 @@ use duckdb_loadable_macros::{AsRaw, FromRaw};
 
 /// A borrowed byte arena, valid until its vector is resized, flattened, or destroyed.
 #[derive(Debug, FromRaw, AsRaw)]
+#[repr(transparent)]
 pub struct Arena {
     pub(crate) handle: ffi::duckdb_v2_arena_handle,
 }

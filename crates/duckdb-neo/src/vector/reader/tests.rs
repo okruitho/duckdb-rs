@@ -286,7 +286,7 @@ fn reader_handles_do_not_own_storage() {
     type Reader<'a> = VectorReader<'a, List<List<i32>>>;
     assert_eq!(
         std::mem::size_of::<Reader<'_>>(),
-        std::mem::size_of::<&()>() + std::mem::size_of::<super::CachedReader>()
+        std::mem::size_of::<&()>() + std::mem::size_of::<super::CachedReader>() + std::mem::size_of::<usize>()
     );
     assert!(!std::mem::needs_drop::<Reader<'_>>());
 }

@@ -1008,12 +1008,7 @@ impl<T: HasDuckDBBytes> VectorWriter<'_, T> {
     /// }
     /// ```
     pub fn arena(&mut self) -> Result<&Arena> {
-        let vector = self.vector_mut();
-        if vector.heap.is_none() {
-            let handle = check_api_call!(ffi::duckdb_v2_vector_get_arena, vector.handle, RET)?;
-            vector.heap = Some(Arena { handle });
-        }
-        Ok(vector.heap.as_ref().unwrap())
+        self.vector_mut().arena()
     }
 
     #[inline]

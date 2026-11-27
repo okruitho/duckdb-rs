@@ -36,6 +36,7 @@ impl Selection<'_> {
 pub struct VectorReader<'vec, T: NativeElement> {
     vector: &'vec Vector<'vec, T>,
     cached: CachedReader,
+    len: usize,
 }
 
 impl<T: NativeElement> std::fmt::Debug for VectorReader<'_, T> {
@@ -54,6 +55,7 @@ impl<T: NativeElement> Clone for VectorReader<'_, T> {
         Self {
             vector: self.vector,
             cached: self.cached,
+            len: self.len,
         }
     }
 }
@@ -62,7 +64,6 @@ impl<T: NativeElement> Clone for VectorReader<'_, T> {
 pub(super) struct CachedReader {
     view: ffi::duckdb_v2_vector_view,
     storage: ReaderStorage,
-    len: usize,
 }
 
 impl CachedReader {
@@ -76,7 +77,7 @@ impl CachedReader {
             }),
             StorageKind::Other => unreachable!("prepared vector has a readable storage kind"),
         };
-        Self { view, storage, len }
+        Self { view, storage }
     }
 }
 
@@ -150,7 +151,11 @@ impl<'vec, T: NativeElement> VectorReader<'vec, T> {
     #[inline(always)]
     pub(super) fn new(vector: &'vec Vector<'vec, T>) -> Result<Self> {
         let cached = vector.view()?.ok_or_else(other_not_readable)?;
-        Ok(Self { vector, cached })
+        Ok(Self {
+            vector,
+            cached,
+            len: vector.len,
+        })
     }
 
     #[inline(always)]
@@ -172,7 +177,7 @@ impl<'vec, T: NativeElement> VectorReader<'vec, T> {
     /// Return the number of logical rows.
     #[inline]
     pub fn len(&self) -> usize {
-        self.cached.len
+        self.len
     }
 
     /// Return whether the reader contains no rows.

@@ -182,7 +182,8 @@ pub struct Vector<'a, T: NativeElement> {
     len: usize,
     /// Prepared read metadata, dropped by every operation that may replace storage.
     view: OnceCell<reader::CachedReader>,
-    heap: Option<Arena>,
+    /// The arena of writable output, null until first used.
+    heap: ffi::duckdb_v2_arena_handle,
     /// Child vectors of nested types; `None` for vectors without children.
     children: Option<Box<VectorCollection>>,
     details: OnceCell<TypeDetails>,
@@ -200,8 +201,20 @@ impl<'a, T: NativeElement> Vector<'a, T> {
         let type_id = LogicalTypeID::try_from(type_id).ok();
 
         let kind = check_api_call!(ffi::duckdb_v2_vector_get_vector_type, *handle, RET).map(StorageKind::from_ffi)?;
-        let len = check_api_call!(ffi::duckdb_v2_vector_get_size, *handle, RET).map(|x| x as usize)?;
         let access = access.for_kind(kind);
+        // Readable storage reports its size in the view, which readers need anyway.
+        let (len, view) = match kind {
+            StorageKind::Other => (vector_len(*handle)?, OnceCell::new()),
+            _ => {
+                let view = vector_view(*handle)?;
+                let len = view.count as usize;
+                // SAFETY: DuckDB returned a current view of this vector, including its constant validity slot.
+                (
+                    len,
+                    OnceCell::from(unsafe { reader::CachedReader::new(view, kind, len) }),
+                )
+            }
+        };
 
         let children = children(*handle, type_id, access)?;
 
@@ -212,8 +225,8 @@ impl<'a, T: NativeElement> Vector<'a, T> {
             kind,
             len,
             access,
-            view: OnceCell::new(),
-            heap: None,
+            view,
+            heap: std::ptr::null_mut(),
             children,
             details: OnceCell::new(),
             _chunk: PhantomData,
@@ -225,7 +238,7 @@ impl<'a, T: NativeElement> Vector<'a, T> {
 }
 
 /// Fetch the child vectors of a vector, skipping the C API calls for types without children.
-#[inline]
+#[inline(always)]
 fn children(
     handle: ffi::duckdb_v2_vector_handle,
     type_id: Option<LogicalTypeID>,
@@ -235,6 +248,11 @@ fn children(
     if !type_id.is_none_or(has_children) {
         return Ok(None);
     }
+    fetch_children(handle, access)
+}
+
+#[inline(never)]
+fn fetch_children(handle: ffi::duckdb_v2_vector_handle, access: Access) -> Result<Option<Box<VectorCollection>>> {
     let child_count = check_api_call!(ffi::duckdb_v2_vector_get_child_count, handle, RET)?;
     let mut child_handles = Vec::with_capacity(child_count as usize);
     for index in 0..child_count {
@@ -325,7 +343,7 @@ impl<'a, T: NativeElement> Vector<'a, T> {
     /// pointing to them, stay valid; only their sizes and buffers change.
     fn refresh_buffers(&mut self) -> Result<()> {
         self.view.take();
-        self.heap = None;
+        self.heap = std::ptr::null_mut();
         if let Some(children) = &mut self.children {
             children.refresh_cached()?;
         }
@@ -350,20 +368,10 @@ impl<'a, T: NativeElement> Vector<'a, T> {
 
     #[inline]
     pub(crate) fn cast_unchecked<U: NativeElement>(self) -> Vector<'a, U> {
-        Vector {
-            handle: self.handle,
-            logical_type: self.logical_type,
-            type_id: self.type_id,
-            kind: self.kind,
-            len: self.len,
-            access: self.access,
-            view: self.view,
-            heap: self.heap,
-            children: self.children,
-            details: self.details,
-            _chunk: self._chunk,
-            _type: PhantomData,
-        }
+        let vector = std::mem::ManuallyDrop::new(self);
+        // SAFETY: both repr(C) wrappers differ only in markers, and `vector` is never dropped. One
+        // whole copy avoids splitting it at field boundaries, which would stall store forwarding.
+        unsafe { std::ptr::read((&raw const *vector).cast::<Vector<'a, U>>()) }
     }
 
     /// Replace this vector with every row of `source` cast to this vector's type, like SQL `CAST`.
@@ -460,6 +468,15 @@ impl<'a, T: NativeElement> Vector<'a, T> {
         let view = unsafe { reader::CachedReader::new(view, self.kind, self.len) };
         let _ = self.view.set(view);
         Ok(Some(view))
+    }
+
+    /// Return the arena of writable output, fetched once per buffer state.
+    pub(crate) fn arena(&mut self) -> Result<&Arena> {
+        if self.heap.is_null() {
+            self.heap = check_api_call!(ffi::duckdb_v2_vector_get_arena, self.handle, RET)?;
+        }
+        // SAFETY: `Arena` is a transparent wrapper of its handle.
+        Ok(unsafe { &*(&raw const self.heap).cast::<Arena>() })
     }
 
     /// Return the size of the first child of a `LIST` or `MAP`.
