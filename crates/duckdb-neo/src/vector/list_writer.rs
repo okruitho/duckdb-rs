@@ -1,8 +1,9 @@
 use std::{borrow::Borrow, ptr::NonNull};
 
 use super::{
-    NativeElement, PlainNative, RowWriter, Unknown, Vector, VectorWriter, WithWriter, WritableNativeElement,
-    out_of_bounds,
+    Elements, NativeElement, PlainFields, PlainNative, ReadableNativeElement, RowLayout, RowWriter, Unknown, Vector,
+    VectorReader, VectorWriter, WithWriter, WritableNativeElement, out_of_bounds,
+    struct_fields::{field_count_mismatch, is_struct},
 };
 use crate::{Result, error::Error, types::List, types::ListIndex};
 
@@ -407,6 +408,7 @@ impl<'w, T: NativeElement> ListAppender<'w, T> {
         Ok(start)
     }
 
+    /// Mirrors `StructListAppender::grow`; keep both in step.
     #[cold]
     #[inline(never)]
     fn grow(&mut self, end: usize) -> Result<()> {
@@ -449,6 +451,7 @@ impl<'w, T: NativeElement> ListAppender<'w, T> {
     }
 
     /// Cut the child to the elements in use, or zero the others if that fails.
+    /// Mirrors `StructListAppender::finish`; keep both in step.
     fn finish(&mut self) -> Result<()> {
         let (used, reserved) = (self.used, self.reserved);
         if used == reserved {
@@ -557,6 +560,91 @@ impl<T: PlainNative> ListAppender<'_, T> {
         unsafe { self.commit(row, start, count) };
         Ok(())
     }
+
+    /// Write a row from the elements of a `LIST` or `ARRAY` row, `f(value)` for each; NULL elements stay NULL
+    /// without a call. Storage is resolved once, so flat elements without NULLs run a vectorizable loop.
+    ///
+    /// ```
+    /// # use duckdb_neo::{Parameters, Result, environment::{Environment, StorageLocation}, scalar::MicroScalar, types::List, vector::{RowReader, Vector}};
+    /// # fn main() -> Result<()> {
+    /// # let conn = Environment::new()?.open(StorageLocation::InMemory)?.connect()?;
+    /// MicroScalar::create("doubled", |_ctx, input: Vector<'_, List<i64>>, mut output: Vector<'_, List<i64>>| {
+    ///     let lists = input.list_reader()?;
+    ///     output.list_appender(|doubled| {
+    ///         for (row, list) in lists.iter().enumerate() {
+    ///             match list {
+    ///                 Some(list) => doubled.map_elements(row, list, |value| 2 * value)?,
+    ///                 None => doubled.set_null(row)?,
+    ///             }
+    ///         }
+    ///         Ok(())
+    ///     })
+    /// })
+    /// .register(&conn)?;
+    /// let chunk = conn.query("SELECT doubled([1, NULL, 3])", Parameters::None)?.next_chunk()?.unwrap();
+    /// let row = chunk.get_vector_at::<List<i64>>(0)?.get_value_slow(0)?.get::<List<i64>>()?;
+    /// assert_eq!(row, Some(List(vec![Some(2), None, Some(6)])));
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[inline]
+    pub fn map_elements<'a, I: ReadableNativeElement + 'a>(
+        &mut self,
+        row: usize,
+        elements: Elements<'_, VectorReader<'a, I>>,
+        mut f: impl FnMut(I::Ref<'a>) -> T,
+    ) -> Result<()> {
+        self.try_map_elements(row, elements, |value| Ok(f(value)))
+    }
+
+    /// As [`Self::map_elements`] with a fallible `f`, returning its first error and leaving the row and the child's
+    /// elements in use unchanged.
+    #[inline]
+    pub fn try_map_elements<'a, I: ReadableNativeElement + 'a>(
+        &mut self,
+        row: usize,
+        elements: Elements<'_, VectorReader<'a, I>>,
+        mut f: impl FnMut(I::Ref<'a>) -> Result<T>,
+    ) -> Result<()> {
+        self.check_row(row)?;
+        let (reader, rows) = elements.child_rows();
+        let count = rows.len();
+        let start = self.claim(count)?;
+        let data = self.elements.as_mut_ptr().cast::<T>();
+        let layout = reader.layout();
+        if matches!(layout, RowLayout::Flat { validity } if validity.is_null()) {
+            for (index, source) in rows.enumerate() {
+                // SAFETY: `source` is a valid flat row of the reader, its own slot; the element is reserved and
+                // marked valid, and `T` is the slot type. If `f` fails or panics, `used` has not moved, so `finish`
+                // cuts these elements off.
+                unsafe { data.add(start + index).write(f(I::get(reader, source, source))?) };
+            }
+        } else {
+            let written = Remark {
+                appender: self,
+                start,
+                end: start + count,
+            };
+            for (index, source) in rows.enumerate() {
+                // SAFETY: `source` is a row of the reader, read only when valid at its physical slot; the element
+                // is reserved, and zero bytes are a valid `T`, as `PlainNative` requires. If `f` or the mask fails, or
+                // `f` panics, `written` re-marks the elements valid and `finish` cuts them off.
+                unsafe {
+                    match layout.valid_physical(source) {
+                        Some(physical) => data.add(start + index).write(f(I::get(reader, physical, source))?),
+                        None => {
+                            data.add(start + index).write_bytes(0, 1);
+                            written.appender.elements.mark_null_unchecked(start + index)?;
+                        }
+                    }
+                }
+            }
+            std::mem::forget(written);
+        }
+        // SAFETY: the row is in bounds, and the elements were just written.
+        unsafe { self.commit(row, start, count) };
+        Ok(())
+    }
 }
 
 impl<T: NativeElement> std::fmt::Debug for ListAppender<'_, T> {
@@ -588,6 +676,277 @@ impl<T: NativeElement> Drop for Remark<'_, '_, T> {
 struct FinishList<'w, T: NativeElement>(ListAppender<'w, T>);
 
 impl<T: NativeElement> Drop for FinishList<'_, T> {
+    fn drop(&mut self) {
+        let _ = self.0.finish();
+    }
+}
+
+/// Writes `LIST` rows of `STRUCT` elements whose fields are the plain types `F`, borrowed by
+/// [`Vector::struct_list_appender`].
+///
+/// Like a [`ListAppender`], it grows the element child as rows are written, without initializing elements first,
+/// and ends with exactly the elements of the rows written. Each element is a tuple of its non-NULL fields, which
+/// match by position and type, not by name. For NULL elements or fields, size the child with
+/// [`Vector::set_child_size`] and write through a [`ListWriter`] instead.
+///
+/// ```
+/// # use duckdb_neo::{DuckDBType, Result, data_chunk::DataChunk, environment::{Environment, StorageLocation}, logical_type::LogicalType, types::{List, Struct}};
+/// # fn main() -> Result<()> {
+/// # let conn = Environment::new()?.open(StorageLocation::InMemory)?.connect()?;
+/// let mut chunk = DataChunk::create(&conn, &[LogicalType::from_text(&conn, "STRUCT(x DOUBLE, n INTEGER)[]")?], true)?;
+/// let mut vector = chunk.get_vector_at_mut::<List<Struct>>(0)?;
+/// vector.set_size(2)?;
+/// vector.struct_list_appender(|lists| {
+///     lists.set_with(0, 2, |index| (index as f64 / 2.0, index as i32))?;
+///     lists.set_null(1)
+/// })?;
+/// assert_eq!(vector.get_value_slow(0)?.dbg_string()?, "[{'x': 0.0, 'n': 0}, {'x': 0.5, 'n': 1}]");
+/// assert_eq!(vector.child_len()?, 2);
+/// # Ok(())
+/// # }
+/// ```
+pub struct StructListAppender<'w, F: PlainFields> {
+    parent: VectorWriter<'w, List<Unknown>>,
+    structs: VectorWriter<'w, Unknown>,
+    fields: F::Writers<'w>,
+    /// The fields' data, current since the last resize.
+    columns: F::Columns,
+    /// The child elements in use: the earlier ones and those of every row written.
+    used: usize,
+    /// The child's size, of which elements from `used` are not initialized.
+    reserved: usize,
+}
+
+impl<T: NativeElement> Vector<'_, List<T>> {
+    /// Write rows through a [`StructListAppender`] in `f`, appending their `STRUCT` elements after the child's.
+    ///
+    /// Size the rows first. The child ends with the elements of the rows written, also when `f` fails or
+    /// panics. Fails unless the elements are `STRUCT`s or `TUPLE`s whose fields are exactly `F`'s types, in order.
+    pub fn struct_list_appender<F: PlainFields, R>(
+        &mut self,
+        f: impl FnOnce(&mut StructListAppender<'_, F>) -> Result<R>,
+    ) -> Result<R> {
+        // SAFETY: the exclusive borrow covers every writer, and `List<T>::validate` checked that there is one child.
+        let mut appender = unsafe { StructListAppender::from_raw(NonNull::from(self).cast())? };
+        let value = f(&mut appender.0)?;
+        appender.0.finish()?;
+        Ok(value)
+    }
+}
+
+impl<'w, F: PlainFields> StructListAppender<'w, F> {
+    /// # Safety
+    /// `vector` must be a validated `LIST`, exclusively borrowed for `'w`, and outlive the appender.
+    unsafe fn from_raw(mut vector: NonNull<Vector<'w, List<Unknown>>>) -> Result<FinishStructList<'w, F>> {
+        // SAFETY: the caller guarantees an exclusive borrow of a validated vector.
+        let borrowed = unsafe { vector.as_mut() };
+        if !borrowed.is_writable() {
+            return Err(super::not_writable());
+        }
+        let child = borrowed
+            .children
+            .as_mut()
+            .map(|children| children.cached_iter_mut())
+            .transpose()?
+            .and_then(|mut children| children.next())
+            .ok_or_else(|| Error::invalid_input("the LIST vector has no element child"))?;
+        if !is_struct(child.logical_type().id()?) {
+            return Err(Error::invalid_input(format!(
+                "{} elements are not a STRUCT",
+                child.logical_type()
+            )));
+        }
+        let len = child.len();
+        let mut child = NonNull::from(child);
+        // SAFETY: the appender keeps `vector` exclusively borrowed and only touches its child through `structs` and
+        // the field writers, which `F::writers` checks; resizing the child keeps the parent's and fields' wrappers.
+        let (parent, structs, mut fields) = unsafe {
+            let (parent, structs) = (VectorWriter::from_raw(vector)?, VectorWriter::from_raw(child)?);
+            let fields = child
+                .as_mut()
+                .children_collection_mut()
+                .ok_or_else(|| field_count_mismatch(F::FIELDS))?;
+            (parent, structs, F::writers(fields, len)?)
+        };
+        let used = structs.len();
+        Ok(FinishStructList(Self {
+            parent,
+            structs,
+            columns: F::columns(&mut fields),
+            fields,
+            used,
+            reserved: used,
+        }))
+    }
+
+    /// Return the number of rows.
+    pub fn len(&self) -> usize {
+        self.parent.len()
+    }
+
+    /// Return whether the vector has no rows.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Return the number of child elements in use, where the next row's elements start.
+    pub fn child_len(&self) -> usize {
+        self.used
+    }
+
+    /// Make a row SQL NULL.
+    #[inline]
+    pub fn set_null(&mut self, row: usize) -> Result<()> {
+        self.check_row(row)?;
+        // SAFETY: the row is in bounds.
+        unsafe { self.parent.mark_null_unchecked(row) }
+    }
+
+    /// Make room for `additional` elements after those in use, so rows of known total length grow the child once.
+    pub fn reserve(&mut self, additional: usize) -> Result<()> {
+        self.claim(additional).map(|_| ())
+    }
+
+    /// Write a row of `count` elements, the `i`-th from `f(i)`, in one loop.
+    #[inline]
+    pub fn set_with(&mut self, row: usize, count: usize, mut f: impl FnMut(usize) -> F) -> Result<()> {
+        self.check_row(row)?;
+        let start = self.claim(count)?;
+        let columns = self.columns;
+        for index in 0..count {
+            // SAFETY: the elements are reserved, and their rows and fields marked valid. If `f` panics, `used` has
+            // not moved, so `finish` cuts these elements off.
+            unsafe { F::write(columns, start + index, f(index)) };
+        }
+        // SAFETY: the row is in bounds, and the elements were just written.
+        unsafe { self.commit(row, start, count) };
+        Ok(())
+    }
+
+    /// Write a row from its elements.
+    #[inline]
+    pub fn set_elements(&mut self, row: usize, values: impl IntoIterator<Item = F>) -> Result<()> {
+        self.check_row(row)?;
+        let values = values.into_iter();
+        let start = self.claim(values.size_hint().0)?;
+        let mut end = start;
+        for value in values {
+            if end == self.reserved {
+                self.grow(end + 1)?;
+            }
+            // SAFETY: as for `set_with`; `grow` refreshed the columns.
+            unsafe { F::write(self.columns, end, value) };
+            end += 1;
+        }
+        // SAFETY: the row is in bounds, and the elements were just written.
+        unsafe { self.commit(row, start, end - start) };
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn check_row(&self, row: usize) -> Result<()> {
+        if row >= self.len() {
+            return Err(out_of_bounds(row, self.len()));
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn claim(&mut self, count: usize) -> Result<usize> {
+        let start = self.used;
+        let end = start
+            .checked_add(count)
+            .ok_or_else(|| Error::invalid_input("LIST element count overflows"))?;
+        if end > self.reserved {
+            self.grow(end)?;
+        }
+        Ok(start)
+    }
+
+    /// Mirrors `ListAppender::grow`; keep both in step.
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self, end: usize) -> Result<()> {
+        let reserved = end.max(self.reserved.saturating_mul(2)).max(64);
+        // SAFETY: elements from `used` are written before a row's entry covers them, and `finish` cuts the
+        // child to `used` before anything can read the vector.
+        let result = unsafe { self.structs.vector_mut().set_size_uninit(reserved) };
+        // As in `ListAppender::grow`, refresh either way, and move `reserved` only once the pointers are current.
+        if let Err(error) = self.refresh() {
+            self.reserved = self.used;
+            // SAFETY: shrinking exposes no new elements.
+            if unsafe { self.structs.vector_mut().set_size_uninit(self.used) }.is_err() {
+                std::process::abort();
+            }
+            return Err(error);
+        }
+        let old = self.reserved;
+        self.reserved = self.structs.len();
+        let start = old.min(self.reserved);
+        // SAFETY: the new elements are in bounds of the STRUCT and of every field, which `refresh` checked has as many
+        // rows, and are written before a row's entry covers them.
+        unsafe {
+            self.structs.mark_valid_range(start, self.reserved);
+            F::mark_valid_range(&mut self.fields, start, self.reserved);
+        }
+        result
+    }
+
+    fn refresh(&mut self) -> Result<()> {
+        self.structs.refresh_all()?;
+        F::refresh(&mut self.fields, self.structs.len())?;
+        self.columns = F::columns(&mut self.fields);
+        Ok(())
+    }
+
+    /// Point `row` at the `count` elements from `start`, which were just written, and take them into use.
+    ///
+    /// # Safety
+    /// `row` must be in bounds, and elements `start..start + count` initialized, with `start` the old `used`.
+    #[inline(always)]
+    unsafe fn commit(&mut self, row: usize, start: usize, count: usize) {
+        self.used = start + count;
+        // SAFETY: the caller guarantees the row's bounds and that the entry covers initialized elements.
+        unsafe {
+            let _ = self
+                .parent
+                .write_internal(row, Some(ListIndex::new(start as u64, count as u64)));
+            self.parent.mark_valid_unchecked(row);
+        }
+    }
+
+    /// Cut the child to the elements in use, or zero the others' fields if that fails.
+    /// Mirrors `ListAppender::finish`; keep both in step.
+    fn finish(&mut self) -> Result<()> {
+        let (used, reserved) = (self.used, self.reserved);
+        if used == reserved {
+            return Ok(());
+        }
+        self.reserved = used;
+        // SAFETY: shrinking exposes no new elements.
+        let result = unsafe { self.structs.vector_mut().set_size_uninit(used) };
+        if result.is_err() {
+            // SAFETY: elements `used..reserved` are in bounds of the columns, current since the last `grow`, which
+            // DuckDB only replaces when they grow; the STRUCT rows themselves hold no data.
+            unsafe { F::zero(self.columns, used, reserved) };
+        }
+        result
+    }
+}
+
+impl<F: PlainFields> std::fmt::Debug for StructListAppender<'_, F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StructListAppender")
+            .field("len", &self.len())
+            .field("child_len", &self.used)
+            .finish()
+    }
+}
+
+/// Finishes the appender when its closure fails or panics.
+struct FinishStructList<'w, F: PlainFields>(StructListAppender<'w, F>);
+
+impl<F: PlainFields> Drop for FinishStructList<'_, F> {
     fn drop(&mut self) {
         let _ = self.0.finish();
     }
@@ -1050,8 +1409,469 @@ mod tests {
     fn child_len_fails_without_a_child() -> Result<()> {
         let conn = connection()?;
         let mut chunk = DataChunk::create(&conn, &[List::<i32>::logical_type(&conn)?], true)?;
-        let sequence = chunk.get_vector_at_mut::<List<i32>>(0)?.make_sequence(0, 1, 3)?;
+        let mut sequence = chunk.get_vector_at_mut::<List<i32>>(0)?.make_sequence(0, 1, 3)?;
         assert!(sequence.child_len().is_err());
+        assert!(
+            sequence
+                .struct_list_appender(|_: &mut super::StructListAppender<'_, (i32,)>| Ok(()))
+                .is_err()
+        );
+        Ok(())
+    }
+
+    fn copy_lists(conn: &Connection, sql: &str) -> Result<usize> {
+        let mut result = conn.query(sql, crate::Parameters::None)?;
+        let mut rows = 0;
+        while let Some(chunk) = result.next_chunk()? {
+            let input = chunk.get_vector_at::<List<i64>>(0)?;
+            let lists = input.list_reader()?;
+            let mut output = DataChunk::create(conn, &[List::<i64>::logical_type(conn)?], true)?;
+            let mut doubled = output.get_vector_at_mut::<List<i64>>(0)?;
+            doubled.set_size(lists.len())?;
+            doubled.list_appender(|appender| {
+                for (row, list) in lists.iter().enumerate() {
+                    match list {
+                        Some(list) => appender.map_elements(row, list, |value| value.wrapping_mul(2))?,
+                        None => appender.set_null(row)?,
+                    }
+                }
+                Ok(())
+            })?;
+            for row in 0..lists.len() {
+                let expected = input.get_value_slow(row)?.get::<List<i64>>()?.map(|list| {
+                    list.0
+                        .into_iter()
+                        .map(|value| value.map(|value| value.wrapping_mul(2)))
+                        .collect::<List<_>>()
+                });
+                assert_eq!(doubled.get_value_slow(row)?.get::<List<i64>>()?, expected, "row {row}");
+                rows += 1;
+            }
+        }
+        Ok(rows)
+    }
+
+    #[test]
+    fn map_elements_reads_every_storage_layout() -> Result<()> {
+        let conn = connection()?;
+        let layouts = "SELECT * FROM test_vector_types(NULL::BIGINT[], all_flat := false)";
+        assert!(copy_lists(&conn, layouts)? > 0);
+        let sliced = "SELECT l FROM (SELECT i, CASE WHEN i % 7 = 0 THEN NULL ELSE list_transform(range(i % 5), \
+                      lambda x: CASE WHEN (x + i) % 3 = 0 THEN NULL ELSE x * i END) END AS l FROM range(3000) r(i)) \
+                      WHERE i % 4 <> 1";
+        assert!(copy_lists(&conn, sliced)? > 2000);
+        let without_nulls = "SELECT list_transform(range(i % 9), lambda x: x + i) FROM range(3000) r(i)";
+        assert_eq!(copy_lists(&conn, without_nulls)?, 3000);
+        assert_eq!(copy_lists(&conn, "SELECT [1] WHERE false")?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn map_elements_maps_array_rows() -> Result<()> {
+        use crate::types::Array;
+        let conn = connection()?;
+        let chunk = conn
+            .query(
+                "SELECT * FROM (VALUES ([1, NULL, 3]::DOUBLE[3]), (NULL), ([4, 5, 6]::DOUBLE[3])) t(a)",
+                crate::Parameters::None,
+            )?
+            .next_chunk()?
+            .unwrap();
+        let input = chunk.get_vector_at::<Array<f64, 3>>(0)?;
+        let arrays = input.array_reader()?;
+        let mut output = DataChunk::create(&conn, &[List::<f64>::logical_type(&conn)?], true)?;
+        let mut lists = output.get_vector_at_mut::<List<f64>>(0)?;
+        lists.set_size(3)?;
+        lists.list_appender(|lists| {
+            for (row, array) in arrays.iter().enumerate() {
+                match array {
+                    Some(array) => lists.map_elements(row, array, |value| value / 2.0)?,
+                    None => lists.set_null(row)?,
+                }
+            }
+            Ok(())
+        })?;
+        assert_eq!(lists.child_len()?, 6);
+        assert_eq!(
+            rows(&lists)?,
+            [
+                Some(List(vec![Some(0.5), None, Some(1.5)])),
+                None,
+                Some(List(vec![Some(2.0), Some(2.5), Some(3.0)])),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn map_elements_keeps_only_finished_rows_after_a_panic_or_error() -> Result<()> {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let conn = connection()?;
+        let chunk = conn
+            .query(
+                "SELECT [1, NULL, 3, NULL, 5]::BIGINT[], [6, 7, 8]::BIGINT[]",
+                crate::Parameters::None,
+            )?
+            .next_chunk()?
+            .unwrap();
+        let (with_nulls, without_nulls) = (
+            chunk.get_vector_at::<List<i64>>(0)?,
+            chunk.get_vector_at::<List<i64>>(1)?,
+        );
+        let (with_nulls, without_nulls) = (with_nulls.list_reader()?, without_nulls.list_reader()?);
+        let (with_nulls, without_nulls) = (with_nulls.get(0)?.unwrap(), without_nulls.get(0)?.unwrap());
+        let mut output = DataChunk::create(&conn, &[List::<i64>::logical_type(&conn)?], true)?;
+        let mut vector = output.get_vector_at_mut::<List<i64>>(0)?;
+        vector.set_size(4)?;
+        vector.list_appender(|lists| {
+            lists.map_elements(0, without_nulls, |value| *value)?;
+            for list in [with_nulls, without_nulls] {
+                let panicked = catch_unwind(AssertUnwindSafe(|| {
+                    lists.map_elements(1, list, |value| if *value > 3 { panic!("in f") } else { *value })
+                }));
+                assert!(panicked.is_err());
+                assert_eq!(lists.child_len(), 3);
+            }
+            // The panicked row's NULL elements do not leak into the next row.
+            lists.set_slice(1, &[9, 9, 9, 9, 9])?;
+            Ok(())
+        })?;
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            vector.list_appender(|lists| {
+                lists.map_elements(2, with_nulls, |value| -value)?;
+                lists.map_elements(3, with_nulls, |_| panic!("in f"))
+            })
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(vector.child_len()?, 13);
+        let error = vector
+            .list_appender(|lists| {
+                lists.map_elements(3, without_nulls, |value| value + 1)?;
+                assert!(lists.map_elements(4, without_nulls, |value| *value).is_err());
+                Err::<(), _>(crate::Error::invalid_input("stop"))
+            })
+            .unwrap_err();
+        assert!(error.message.contains("stop"), "{error}");
+        assert_eq!(vector.child_len()?, 16);
+        assert_eq!(
+            rows(&vector)?,
+            [
+                Some(List(vec![Some(6), Some(7), Some(8)])),
+                Some(List(vec![Some(9); 5])),
+                Some(List(vec![Some(-1), None, Some(-3), None, Some(-5)])),
+                Some(List(vec![Some(7), Some(8), Some(9)])),
+            ]
+        );
+        Ok(())
+    }
+
+    fn struct_lists(conn: &Connection, sql: &str) -> Result<DataChunk<'static>> {
+        DataChunk::create(conn, &[crate::logical_type::LogicalType::from_text(conn, sql)?], true)
+    }
+
+    #[test]
+    fn struct_list_appender_grows_every_field() -> Result<()> {
+        use crate::types::Struct;
+        let conn = connection()?;
+        let mut chunk = struct_lists(&conn, "STRUCT(x DOUBLE, n INTEGER)[]")?;
+        let mut vector = chunk.get_vector_at_mut::<List<Struct>>(0)?;
+        vector.set_size(300)?;
+        vector.struct_list_appender(|lists| {
+            assert_eq!((lists.len(), lists.child_len()), (300, 0));
+            for row in 0..300 {
+                match row % 3 {
+                    0 => lists.set_null(row)?,
+                    1 => lists.set_with(row, row, |index| (index as f64, row as i32))?,
+                    // An iterator without a size hint grows the child as it goes.
+                    _ => lists.set_elements(row, (0..row).filter(|_| true).map(|index| (-(index as f64), 7)))?,
+                }
+            }
+            assert!(lists.set_null(300).is_err());
+            assert!(lists.set_with(300, 1, |_| (0.0, 0)).is_err());
+            assert!(lists.set_elements(300, []).is_err());
+            Ok(())
+        })?;
+        assert_eq!(vector.child_len()?, (0..300).filter(|row| row % 3 != 0).sum::<usize>());
+        for row in 0..300 {
+            let expected = match row % 3 {
+                0 => "NULL".to_owned(),
+                1 => format!(
+                    "[{}]",
+                    (0..row)
+                        .map(|index| format!("{{'x': {index}.0, 'n': {row}}}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                _ => format!(
+                    "[{}]",
+                    (0..row)
+                        .map(|index| format!(
+                            "{{'x': {}, 'n': 7}}",
+                            if index == 0 {
+                                "-0.0".to_owned()
+                            } else {
+                                format!("-{index}.0")
+                            }
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
+            assert_eq!(vector.get_value_slow(row)?.dbg_string()?, expected, "row {row}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn struct_list_appender_appends_after_existing_elements() -> Result<()> {
+        #[derive(crate::AsDuckDB)]
+        #[duckdb(writer)]
+        struct Point {
+            x: f64,
+            y: f64,
+        }
+        let conn = connection()?;
+        let mut chunk = DataChunk::create(&conn, &[List::<Point>::logical_type(&conn)?], true)?;
+        let mut vector = chunk.get_vector_at_mut::<List<Point>>(0)?;
+        vector.set_size(3)?;
+        vector.set_child_size(1)?;
+        vector
+            .list_writer()?
+            .set_elements(0, [Some(&Point { x: 1.0, y: 2.0 })])?;
+        vector.struct_list_appender(|lists| {
+            assert_eq!(lists.child_len(), 1);
+            lists.reserve(1000)?;
+            lists.set_with(1, 2, |index| (index as f64, 10.0))?;
+            lists.set_with(2, 0, |_| unreachable!())
+        })?;
+        assert_eq!(vector.child_len()?, 3);
+        let read = (0..3)
+            .map(|row| vector.get_value_slow(row)?.dbg_string())
+            .collect::<Result<Vec<_>>>()?;
+        assert_eq!(
+            read,
+            [
+                "[{'x': 1.0, 'y': 2.0}]",
+                "[{'x': 0.0, 'y': 10.0}, {'x': 1.0, 'y': 10.0}]",
+                "[]"
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn struct_list_appender_keeps_only_finished_rows_after_a_panic_or_error() -> Result<()> {
+        use crate::types::Struct;
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let conn = connection()?;
+        let mut chunk = struct_lists(&conn, "STRUCT(a BIGINT)[]")?;
+        let mut vector = chunk.get_vector_at_mut::<List<Struct>>(0)?;
+        vector.set_size(3)?;
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            vector.struct_list_appender(|lists| {
+                lists.set_with(0, 2, |index| (index as i64,))?;
+                lists.set_with(
+                    1,
+                    100,
+                    |index| if index == 50 { panic!("in set_with") } else { (7_i64,) },
+                )
+            })
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(vector.child_len()?, 2);
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            vector.struct_list_appender(|lists| {
+                let values = (0..200_i64).map(|index| {
+                    if index == 150 {
+                        panic!("in the iterator")
+                    } else {
+                        (index,)
+                    }
+                });
+                lists.set_elements(1, values)
+            })
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(vector.child_len()?, 2);
+        let error = vector
+            .struct_list_appender(|lists| {
+                lists.set_elements(1, [(3_i64,)])?;
+                Err::<(), _>(crate::Error::invalid_input("stop"))
+            })
+            .unwrap_err();
+        assert!(error.message.contains("stop"), "{error}");
+        assert_eq!(vector.child_len()?, 3);
+        let read = (0..3)
+            .map(|row| vector.get_value_slow(row)?.dbg_string())
+            .collect::<Result<Vec<_>>>()?;
+        assert_eq!(read, ["[{'a': 0}, {'a': 1}]", "[{'a': 3}]", "[]"]);
+        Ok(())
+    }
+
+    #[test]
+    fn struct_list_appender_rejects_other_elements() -> Result<()> {
+        use crate::{logical_type::LogicalType, types::Struct, vector::Unknown};
+        let conn = connection()?;
+        let types = [
+            "STRUCT(x DOUBLE, n INTEGER)[]",
+            "DOUBLE[][]",
+            "UNION(x DOUBLE)[]",
+            "STRUCT(x DOUBLE[])[]",
+        ]
+        .map(|name| LogicalType::from_text(&conn, name));
+        let mut chunk = DataChunk::create(&conn, &types.into_iter().collect::<Result<Vec<_>>>()?, true)?;
+        let mut vector = chunk.get_vector_at_mut::<List<Struct>>(0)?;
+        vector.set_size(1)?;
+        let too_many = vector
+            .struct_list_appender(|_: &mut super::StructListAppender<'_, (f64, i32, i32)>| Ok(()))
+            .unwrap_err();
+        assert!(
+            too_many.message.contains("does not have exactly 3 fields"),
+            "{too_many}"
+        );
+        for error in [
+            vector.struct_list_appender(|_: &mut super::StructListAppender<'_, (f64,)>| Ok(())),
+            vector.struct_list_appender(|_: &mut super::StructListAppender<'_, (f64, i32, i32)>| Ok(())),
+            vector.struct_list_appender(|_: &mut super::StructListAppender<'_, (f64, i64)>| Ok(())),
+            vector.struct_list_appender(|_: &mut super::StructListAppender<'_, (i32, f64)>| Ok(())),
+        ] {
+            assert!(error.is_err());
+        }
+        assert_eq!(vector.child_len()?, 0);
+        for column in 1..4 {
+            let mut vector = chunk.get_vector_at_mut::<List<Unknown>>(column)?;
+            vector.set_size(1)?;
+            let error = vector
+                .struct_list_appender(|lists: &mut super::StructListAppender<'_, (f64,)>| {
+                    lists.set_with(0, 1, |_| (1.0,))
+                })
+                .unwrap_err();
+            assert!(
+                error.message.contains("not a STRUCT") || error.message.contains("DOUBLE"),
+                "{error}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn struct_list_appender_revives_stale_nulls_past_the_child() -> Result<()> {
+        use crate::types::Struct;
+        let conn = connection()?;
+        let mut chunk = struct_lists(&conn, "STRUCT(x DOUBLE, n INTEGER)[]")?;
+        let mut vector = chunk.get_vector_at_mut::<List<Struct>>(0)?;
+        vector.set_size(1)?;
+        vector.set_child_size(100)?;
+        vector
+            .children_mut()
+            .unwrap()
+            .get_vector_at_mut::<Struct>(0)?
+            .struct_fields_writer::<(f64, i32)>()?
+            .set_null(70)?;
+        vector.set_child_size(0)?;
+        vector.struct_list_appender(|lists| lists.set_with(0, 100, |index| (index as f64, 1)))?;
+        let elements = vector.children().unwrap().get_vector_at::<Struct>(0)?;
+        let fields = elements.children().unwrap();
+        assert!(!elements.reader()?.is_null(70)?);
+        assert_eq!(fields.get_vector_at::<f64>(0)?.reader()?.get(70)?, Some(&70.0));
+        assert_eq!(fields.get_vector_at::<i32>(1)?.reader()?.get(70)?, Some(&1));
+        Ok(())
+    }
+
+    #[test]
+    fn struct_list_appender_handles_zero_rows_and_tuples() -> Result<()> {
+        use crate::types::Struct;
+        let conn = connection()?;
+        let tuples = <(f64, i32) as DuckDBType>::logical_type(&conn)?;
+        let types = [
+            crate::logical_type::LogicalType::from_text(&conn, "STRUCT(x DOUBLE, n INTEGER)[]")?,
+            List::<(f64, i32)>::logical_type(&conn)?,
+        ];
+        assert_eq!(tuples.id()?, crate::logical_type::LogicalTypeID::Tuple);
+        let mut chunk = DataChunk::create(&conn, &types, true)?;
+        let mut empty = chunk.get_vector_at_mut::<List<Struct>>(0)?;
+        empty.struct_list_appender(|lists: &mut super::StructListAppender<'_, (f64, i32)>| {
+            assert!(lists.is_empty());
+            assert!(lists.set_with(0, 1, |_| (1.0, 1)).is_err());
+            assert!(lists.set_null(0).is_err());
+            lists.reserve(10)
+        })?;
+        assert_eq!(empty.child_len()?, 0);
+        let mut lists = chunk.get_vector_at_mut::<List<Struct>>(1)?;
+        lists.set_size(1)?;
+        lists.struct_list_appender(|lists| lists.set_elements(0, [(1.5, 2), (2.5, 3)]))?;
+        assert_eq!(
+            lists.get_value_slow(0)?.get::<List<(Option<f64>, Option<i32>)>>()?,
+            Some(List(vec![Some((Some(1.5), Some(2))), Some((Some(2.5), Some(3)))]))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn try_map_elements_leaves_the_row_unchanged_on_error() -> Result<()> {
+        let conn = connection()?;
+        let chunk = conn
+            .query(
+                "SELECT [1, NULL, 3, NULL, 5]::BIGINT[], [6, 7, 8]::BIGINT[]",
+                crate::Parameters::None,
+            )?
+            .next_chunk()?
+            .unwrap();
+        let (with_nulls, without_nulls) = (
+            chunk.get_vector_at::<List<i64>>(0)?,
+            chunk.get_vector_at::<List<i64>>(1)?,
+        );
+        let (with_nulls, without_nulls) = (with_nulls.list_reader()?, without_nulls.list_reader()?);
+        let (with_nulls, without_nulls) = (with_nulls.get(0)?.unwrap(), without_nulls.get(0)?.unwrap());
+        let mut output = DataChunk::create(&conn, &[List::<i64>::logical_type(&conn)?], true)?;
+        let mut vector = output.get_vector_at_mut::<List<i64>>(0)?;
+        vector.set_size(2)?;
+        let fail_above = |limit: i64| {
+            move |value: &i64| {
+                if *value > limit {
+                    Err(crate::Error::invalid_input("too large"))
+                } else {
+                    Ok(*value)
+                }
+            }
+        };
+        vector.list_appender(|lists| {
+            for list in [with_nulls, without_nulls] {
+                let error = lists.try_map_elements(0, list, fail_above(3)).unwrap_err();
+                assert!(error.message.contains("too large"), "{error}");
+                assert_eq!(lists.child_len(), 0);
+            }
+            lists.try_map_elements(0, without_nulls, fail_above(10))?;
+            // The failed rows' NULL elements do not leak into this one.
+            lists.set_slice(1, &[9, 9, 9, 9, 9])
+        })?;
+        assert_eq!(
+            rows(&vector)?,
+            [
+                Some(List(vec![Some(6), Some(7), Some(8)])),
+                Some(List(vec![Some(9); 5]))
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn child_struct_lists_use_the_appender() -> Result<()> {
+        use crate::types::Struct;
+        let conn = connection()?;
+        let mut chunk = struct_lists(&conn, "STRUCT(l STRUCT(v INTEGER)[])")?;
+        let mut structs = chunk.get_vector_at_mut::<Struct>(0)?;
+        structs.set_size(2)?;
+        structs
+            .children_mut()
+            .unwrap()
+            .get_vector_at_mut::<List<Struct>>(0)?
+            .struct_list_appender(|lists| {
+                lists.set_with(0, 2, |index| (index as i32 + 1,))?;
+                lists.set_null(1)
+            })?;
+        assert_eq!(structs.get_value_slow(0)?.dbg_string()?, "{'l': [{'v': 1}, {'v': 2}]}");
+        assert_eq!(structs.get_value_slow(1)?.dbg_string()?, "{'l': NULL}");
         Ok(())
     }
 }

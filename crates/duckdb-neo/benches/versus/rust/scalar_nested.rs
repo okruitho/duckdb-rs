@@ -16,8 +16,8 @@ use duckdb_neo::{
     connection::Connection,
     scalar::MicroScalar,
     signature::{FunctionParameter, SignatureBuilder},
-    types::{Array, List, ListIndex, Map, Struct, UncheckedString},
-    vector::{CombinedVectorIterator, RowReader, RowWriter, Vector},
+    types::{Array, List, Map, Struct, UncheckedString},
+    vector::{CombinedVectorIterator, RowReader, Vector},
 };
 
 #[derive(AsDuckDB)]
@@ -70,10 +70,7 @@ fn register_list_scale(conn: &Connection) -> Result<()> {
                         scaled.set_null(row)?;
                         continue;
                     };
-                    scaled.set_elements(
-                        row,
-                        list.iter().map(|value| value.map(|value| value.wrapping_mul(factor))),
-                    )?;
+                    scaled.map_elements(row, list, |value| value.wrapping_mul(factor))?;
                 }
                 Ok(())
             })
@@ -231,18 +228,10 @@ fn register_make_point(conn: &Connection) -> Result<()> {
         |_context, input, mut output: Vector<'_, Point>| {
             let [xs, ys] = input.get_vector_array_mut([0, 1])?;
             let (xs, ys) = (xs.cast::<f64>()?, ys.cast::<f64>()?);
-            let mut writer = output.row_writer()?;
-            for (row, (x, y)) in CombinedVectorIterator::new((xs.reader()?, ys.reader()?))?.enumerate() {
-                match (x, y) {
-                    // Rows start valid, so writing the fields is enough.
-                    (Some(x), Some(y)) => {
-                        writer.x.set(row, x)?;
-                        writer.y.set(row, y)?;
-                    }
-                    _ => writer.set_null(row)?,
-                }
-            }
-            Ok(())
+            let points = CombinedVectorIterator::new((xs.reader()?, ys.reader()?))?;
+            output
+                .struct_fields_writer()?
+                .write_from(points.map(|(x, y)| Some((*x?, *y?))))
         },
     )
     .register(conn)
@@ -298,26 +287,19 @@ fn register_list_of_points(conn: &Connection) -> Result<()> {
         |_context, input: Vector<'_, i32>, mut output: Vector<'_, List<Point>>| {
             let counts = input.reader()?;
             let elements = counts.iter().map(|n| n.map_or(0, |&n| n.max(0) as usize)).sum();
-            output.set_child_size(elements)?;
-            let mut writer = output.list_writer()?;
-            for (row, n) in counts.iter().enumerate() {
-                let Some(&n) = n else {
-                    writer.set_null(row)?;
-                    continue;
-                };
-                let start = writer.child_offset();
-                let len = n.max(0);
-                // The sized elements start valid, so writing the fields is enough.
-                let points = writer.elements();
-                for index in 0..len {
-                    let x = f64::from(index);
-                    let element = start + index as usize;
-                    points.x.set(element, &x)?;
-                    points.y.set(element, &(x * x))?;
+            output.struct_list_appender(|points| {
+                points.reserve(elements)?;
+                for (row, n) in counts.iter().enumerate() {
+                    match n {
+                        Some(&n) => points.set_with(row, n.max(0) as usize, |index| {
+                            let x = index as f64;
+                            (x, x * x)
+                        })?,
+                        None => points.set_null(row)?,
+                    }
                 }
-                writer.set_entry(row, ListIndex::new(start as u64, len as u64))?;
-            }
-            Ok(())
+                Ok(())
+            })
         },
     )
     .register(conn)
