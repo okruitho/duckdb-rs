@@ -577,9 +577,16 @@ impl<'a, T: NativeElement> Vector<'a, T> {
         if self.storage_kind() != StorageKind::Flat {
             return Err(not_flat());
         }
-        let view = self.view()?.expect("flat storage is readable");
-        let (data, validity) = view.buffers();
+        let (data, validity) = match self.view.get() {
+            Some(view) => view.buffers(),
+            None => self.fetch_flat_buffers()?,
+        };
         Ok((data.cast_mut(), validity.cast_mut()))
+    }
+
+    #[inline(never)]
+    fn fetch_flat_buffers(&self) -> Result<(*const std::ffi::c_void, *const u64)> {
+        Ok(self.view()?.expect("flat storage is readable").buffers())
     }
 
     /// Return the arena of writable output, fetched once per buffer state.
