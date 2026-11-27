@@ -386,7 +386,7 @@ impl<T: WritableNativeElement> VectorWriter<'_, T> {
 impl<T: NativeElement> VectorWriter<'_, T> {
     #[inline]
     fn refresh_buffers(&mut self) -> Result<()> {
-        (self.data, self.validity) = writable_buffers(self.vector())?;
+        (self.data, self.validity) = writable_buffers(self.vector_mut())?;
         Ok(())
     }
 
@@ -1136,10 +1136,9 @@ fn check_same_bytes_type<S: NativeElement, T: NativeElement>() -> Result<()> {
 }
 
 #[inline]
-fn writable_buffers<T: NativeElement>(vector: &Vector<'_, T>) -> Result<(*mut std::ffi::c_void, *mut u64)> {
-    // A flat view borrows the buffers `get_data_mutable` and `flat_get_validity_mutable` return once the
-    // mask exists, so the cached view replaces both calls, and a missing mask stays unallocated.
-    vector.flat_buffers()
+fn writable_buffers<T: NativeElement>(vector: &mut Vector<'_, T>) -> Result<(*mut std::ffi::c_void, *mut u64)> {
+    // A missing mask stays unallocated until the first NULL write.
+    vector.writable_buffers()
 }
 
 fn writable_validity<T: NativeElement>(vector: &mut Vector<'_, T>) -> Result<*mut u64> {

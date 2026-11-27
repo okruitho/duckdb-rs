@@ -246,6 +246,8 @@ fn vector_make_constant_reuses_borrowed_values_and_refreshes_children() -> crate
         lists.set_size(2)?;
         lists.set_child_size(1)?;
         lists.list_writer()?.set(1, &List(vec![Some(9)]))?;
+        // A NULL row before a non-NULL constant must not leave the constant NULL.
+        lists.list_writer()?.set_null(0)?;
         let lists = lists.make_constant(&values[0], 4)?;
         assert_eq!(
             (lists.storage_kind(), lists.len(), lists.is_writable()),
@@ -696,24 +698,35 @@ fn vector_cast_keeps_cached_state() -> crate::Result<()> {
 }
 
 #[test]
-fn vector_writes_through_the_cached_view() -> crate::Result<()> {
+fn vector_writes_take_buffers_from_mutable_access() -> crate::Result<()> {
     let env = Environment::new()?;
     let conn = env.open(StorageLocation::InMemory)?.connect()?;
     let mut chunk = DataChunk::create(&conn, &[i64::logical_type(&conn)?], true)?;
     let mut vector = chunk.get_vector_at_mut::<i64>(0)?;
-    assert!(vector.view.get().is_some());
-    vector.set_size(2)?;
-    assert!(
-        vector.view.get().is_some(),
-        "zeroing the new rows caches the resized view"
-    );
-    vector.writer()?.set(0, &1)?;
-    vector.writer()?.set_null(1)?;
-    assert!(vector.view.get().is_none(), "allocating the mask drops the view");
+    assert!(vector.view.get().is_none(), "output is wrapped without a view");
+    let mutable = |vector: &Vector<'_, i64>| {
+        crate::check_api_call!(crate::ffi::duckdb_v2_vector_get_data_mutable, vector.handle, RET)
+    };
+    assert_eq!(vector.writable_data()?, mutable(&vector)?);
+    // SAFETY: every new row is written below before it is read.
+    unsafe { vector.set_size_uninit(3)? };
+    {
+        let mut writer = vector.writer()?;
+        assert_eq!(writer.as_mut_ptr().cast(), mutable(writer.vector())?);
+        writer.set(0, &1)?;
+        writer.set_null(1)?;
+        writer.set(2, &3)?;
+    }
+    let mask = crate::check_api_call!(
+        crate::ffi::duckdb_v2_vector_flat_get_validity_mutable,
+        vector.handle,
+        RET
+    )?;
+    assert_eq!(vector.writable_buffers()?.1, mask);
     vector.set_size(4)?;
     vector.writer()?.set(3, &4)?;
     let rows: Vec<_> = vector.reader()?.iter().map(|value| value.copied()).collect();
-    assert_eq!(rows, [Some(1), None, Some(0), Some(4)]);
+    assert_eq!(rows, [Some(1), None, Some(3), Some(4)]);
     Ok(())
 }
 

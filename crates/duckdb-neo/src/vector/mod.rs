@@ -142,12 +142,22 @@ impl Access {
 
 /// Access, storage kind and type id in one word that is never zero, which leaves `Result<Vector>` a niche.
 /// One store builds it, since copying a wrapper right after narrow stores stalls store forwarding.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 #[repr(transparent)]
 struct Shape(std::num::NonZeroU64);
 
+impl std::fmt::Debug for Shape {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shape")
+            .field("access", &self.access())
+            .field("kind", &self.kind())
+            .field("type_id", &self.type_id())
+            .finish()
+    }
+}
+
 impl Shape {
-    /// Marks a type id this crate does not know; no `LogicalTypeID` has this value.
+    /// Marks a type id this crate does not know; DuckDB caps its type id enum at `0x7FFFFFFF`.
     const UNKNOWN_TYPE: u32 = u32::MAX;
     const SET: u64 = 1 << 16;
 
@@ -255,7 +265,8 @@ pub struct Vector<'a, T: NativeElement> {
 }
 
 impl<'a, T: NativeElement> Vector<'a, T> {
-    /// The handle must remain valid for the lifetime of the owning chunk.
+    /// The handle must remain valid for the lifetime of the owning chunk. Wrapping input reads its view,
+    /// which flattens a dictionary's child in place.
     #[inline(always)]
     pub(crate) fn from_handle(handle: &ffi::duckdb_v2_vector_handle, access: Access) -> Result<Self> {
         let logical_type = check_api_call!(ffi::duckdb_v2_vector_get_logical_type, *handle, RET)
@@ -265,17 +276,16 @@ impl<'a, T: NativeElement> Vector<'a, T> {
 
         let kind = check_api_call!(ffi::duckdb_v2_vector_get_vector_type, *handle, RET).map(StorageKind::from_ffi)?;
         let access = access.for_kind(kind);
-        // Readable storage reports its size in the view, which readers need anyway.
-        let (len, view) = match kind {
-            StorageKind::Other => (vector_len(*handle)?, OnceCell::new()),
+        // Readable input reports its size in the view, which readers need anyway. Output is sized
+        // and written before it is read, and its view may lack buffers DuckDB has not allocated yet.
+        let (len, view) = match (kind, access) {
+            (StorageKind::Other, _) | (_, Access::Writable) => (vector_len(*handle)?, OnceCell::new()),
             _ => {
                 let view = vector_view(*handle)?;
                 let len = view.count as usize;
                 // SAFETY: DuckDB returned a current view of this vector, including its constant validity slot.
-                (
-                    len,
-                    OnceCell::from(unsafe { reader::CachedReader::new(view, kind, len) }),
-                )
+                let cached = unsafe { reader::CachedReader::new(view, kind, len) };
+                (len, OnceCell::from(cached))
             }
         };
 
@@ -349,6 +359,15 @@ fn fetch_children(handle: ffi::duckdb_v2_vector_handle, access: Access) -> Resul
         child_handles.push(check_api_call!(ffi::duckdb_v2_vector_get_child, handle, index, RET)?);
     }
     Ok((!child_handles.is_empty()).then(|| Box::new(VectorCollection::children(child_handles, access))))
+}
+
+/// Whether vectors of this type keep rows in their own data buffer, not only in their children.
+#[inline]
+fn has_own_data(id: LogicalTypeID) -> bool {
+    !matches!(
+        id,
+        LogicalTypeID::Array | LogicalTypeID::Struct | LogicalTypeID::Tuple | LogicalTypeID::Union
+    )
 }
 
 /// Whether DuckDB exposes child vectors for vectors of this type.
@@ -564,29 +583,54 @@ impl<'a, T: NativeElement> Vector<'a, T> {
         if let Some(view) = self.view.get() {
             return Ok(Some(*view));
         }
-        let view = vector_view(self.handle)?;
+        let mut view = vector_view(self.handle)?;
+        if view.data.is_null() && self.len != 0 && self.is_writable() && self.shape.type_id().is_none_or(has_own_data) {
+            // DuckDB may allocate output buffers lazily, and only on mutable access.
+            check_api_call!(ffi::duckdb_v2_vector_get_data_mutable, self.handle, RET)?;
+            view = vector_view(self.handle)?;
+        }
         // SAFETY: DuckDB returned a current view of this vector, including its constant validity slot.
         let view = unsafe { reader::CachedReader::new(view, self.storage_kind(), self.len) };
         let _ = self.view.set(view);
         Ok(Some(view))
     }
 
-    /// Return the data and validity buffers of flat storage from the cached view; validity is null without a mask.
-    #[inline]
-    pub(crate) fn flat_buffers(&self) -> Result<(*mut std::ffi::c_void, *mut u64)> {
+    /// Return the data buffer to write rows through, dropping a cached view that predates its allocation.
+    ///
+    /// Writes never take buffers from the read view: DuckDB may allocate them lazily, on mutable access
+    /// only, so the view of fresh or resized output can lack them.
+    pub(crate) fn writable_data(&mut self) -> Result<*mut std::ffi::c_void> {
+        let data = check_api_call!(ffi::duckdb_v2_vector_get_data_mutable, self.handle, RET)?;
+        if self
+            .view
+            .get()
+            .is_some_and(|view| view.buffers().0 != data.cast_const())
+        {
+            self.view.take();
+        }
+        Ok(data)
+    }
+
+    /// Return the data and validity buffers to write flat output through; validity is null without a mask.
+    pub(crate) fn writable_buffers(&mut self) -> Result<(*mut std::ffi::c_void, *mut u64)> {
         if self.storage_kind() != StorageKind::Flat {
             return Err(not_flat());
         }
-        let (data, validity) = match self.view.get() {
-            Some(view) => view.buffers(),
-            None => self.fetch_flat_buffers()?,
-        };
-        Ok((data.cast_mut(), validity.cast_mut()))
-    }
-
-    #[inline(never)]
-    fn fetch_flat_buffers(&self) -> Result<(*const std::ffi::c_void, *const u64)> {
-        Ok(self.view()?.expect("flat storage is readable").buffers())
+        let data = self.writable_data()?;
+        // The view only tells whether a mask exists; writes go through the mutable mask.
+        let has_mask = !self.view()?.expect("flat storage is readable").buffers().1.is_null();
+        if !has_mask {
+            return Ok((data, std::ptr::null_mut()));
+        }
+        let validity = check_api_call!(ffi::duckdb_v2_vector_flat_get_validity_mutable, self.handle, RET)?;
+        if self
+            .view
+            .get()
+            .is_some_and(|view| view.buffers().1 != validity.cast_const())
+        {
+            self.view.take();
+        }
+        Ok((data, validity))
     }
 
     /// Return the arena of writable output, fetched once per buffer state.

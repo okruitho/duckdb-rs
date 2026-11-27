@@ -326,6 +326,10 @@ impl VectorCollection {
     }
 
     /// Return the number of vectors, which is the column count.
+    ///
+    /// # Panics
+    ///
+    /// Panics if DuckDB fails to report the count, which only a null handle causes.
     pub fn col_count(&self) -> usize {
         self.handles.len()
     }
@@ -509,7 +513,7 @@ impl DataChunk<'static> {
 }
 
 impl<'a> DataChunk<'a> {
-    /// Take ownership of `handle`, destroying it if wrapping fails.
+    /// Take ownership of `handle`, destroying it when the chunk is dropped.
     pub(crate) fn new(handle: ffi::duckdb_v2_data_chunk_handle, is_writable: bool) -> Result<Self> {
         let owner = ChunkOwner { handle, instance: None };
         let mut chunk = Self::borrowed(handle, is_writable)?;
@@ -556,6 +560,10 @@ impl<'a> DataChunk<'a> {
     }
 
     /// Return the number of vectors, which is the column count.
+    ///
+    /// # Panics
+    ///
+    /// Panics if DuckDB fails to report the count, which only a null handle causes.
     pub fn col_count(&self) -> usize {
         self.vectors.col_count()
     }

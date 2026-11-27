@@ -1,6 +1,6 @@
 //! Initialization of rows a resize exposes, so safe reads never see uninitialized storage.
 
-use super::{NativeElement, StorageKind, Vector, out_of_bounds};
+use super::{NativeElement, Vector, out_of_bounds};
 use crate::{
     Result, check_api_call, ffi,
     logical_type::{LogicalType, LogicalTypeID},
@@ -63,11 +63,7 @@ impl<T: NativeElement> Vector<'_, T> {
         self.check_rows(end)?;
         match fill(self.type_id(), &self.logical_type)? {
             Fill::Zero(size) => {
-                let data = match self.storage_kind() {
-                    StorageKind::Flat => self.flat_buffers()?.0,
-                    _ => check_api_call!(ffi::duckdb_v2_vector_get_data_mutable, self.handle, RET)?,
-                }
-                .cast::<u8>();
+                let data = self.writable_data()?.cast::<u8>();
                 // SAFETY: the rows were reserved, and zero bytes are a valid value of this physical type.
                 unsafe { data.add(start * size).write_bytes(0, (end - start) * size) };
             }
