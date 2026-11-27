@@ -165,6 +165,36 @@ fn vector_from_handle_fetches_children_only_for_nested_types() -> crate::Result<
 }
 
 #[test]
+fn vector_shape_round_trips_and_keeps_a_niche() {
+    use super::{Access, Shape};
+    for access in [Access::Shared, Access::Exclusive, Access::Writable] {
+        for kind in [
+            StorageKind::Flat,
+            StorageKind::Constant,
+            StorageKind::Dictionary,
+            StorageKind::Other,
+        ] {
+            for type_id in [
+                None,
+                Some(LogicalTypeID::Invalid),
+                Some(LogicalTypeID::Varchar),
+                Some(LogicalTypeID::Tuple),
+            ] {
+                let shape = Shape::new(access, kind, type_id);
+                assert_eq!((shape.access(), shape.kind(), shape.type_id()), (access, kind, type_id));
+                let changed = shape.with_access(Access::Exclusive).with_kind(StorageKind::Constant);
+                assert_eq!(
+                    (changed.access(), changed.kind(), changed.type_id()),
+                    (Access::Exclusive, StorageKind::Constant, type_id)
+                );
+            }
+        }
+    }
+    type Wrapper = Vector<'static, super::Unknown>;
+    assert_eq!(size_of::<crate::Result<Wrapper>>(), size_of::<Wrapper>());
+}
+
+#[test]
 fn storage_kind_maps_unknown_kinds_to_other() {
     use crate::ffi::DUCKDB_V2_VECTOR_TYPE as Kind;
     assert_eq!(

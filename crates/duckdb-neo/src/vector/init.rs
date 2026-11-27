@@ -61,9 +61,9 @@ impl<T: NativeElement> Vector<'_, T> {
             return Ok(());
         }
         self.check_rows(end)?;
-        match fill(self.type_id, &self.logical_type)? {
+        match fill(self.type_id(), &self.logical_type)? {
             Fill::Zero(size) => {
-                let data = match self.kind {
+                let data = match self.storage_kind() {
                     StorageKind::Flat => self.flat_buffers()?.0,
                     _ => check_api_call!(ffi::duckdb_v2_vector_get_data_mutable, self.handle, RET)?,
                 }
@@ -130,7 +130,7 @@ impl<T: NativeElement> Vector<'_, T> {
         if self.children.is_some() {
             return Ok(None);
         }
-        Ok(match fill(self.type_id, &self.logical_type)? {
+        Ok(match fill(self.type_id(), &self.logical_type)? {
             Fill::Zero(size) => Some(size),
             _ => None,
         })

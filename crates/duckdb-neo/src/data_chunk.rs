@@ -214,7 +214,7 @@ impl VectorCollection {
         for index in 0..self.col_count() {
             if self.cache()[index]
                 .get()
-                .is_none_or(|vector| vector.access != self.access.for_kind(vector.storage_kind()))
+                .is_none_or(|vector| vector.access() != self.access.for_kind(vector.storage_kind()))
             {
                 self.cache_mut()[index] = OnceCell::from(self.wrap(index, self.access)?);
             }

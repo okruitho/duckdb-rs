@@ -120,6 +120,7 @@ pub const CONSTANT_SELECTION_LEN: usize = 2048;
 
 /// How a [`Vector`] wrapper may touch the underlying DuckDB vector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub(crate) enum Access {
     /// Other wrappers of the same vector may exist, so its state must not change.
     Shared,
@@ -136,6 +137,71 @@ impl Access {
             (Self::Writable, StorageKind::Flat) | (Self::Shared | Self::Exclusive, _) => self,
             (Self::Writable, _) => Self::Exclusive,
         }
+    }
+}
+
+/// Access, storage kind and type id in one word that is never zero, which leaves `Result<Vector>` a niche.
+/// One store builds it, since copying a wrapper right after narrow stores stalls store forwarding.
+#[derive(Debug, Clone, Copy)]
+#[repr(transparent)]
+struct Shape(std::num::NonZeroU64);
+
+impl Shape {
+    /// Marks a type id this crate does not know; no `LogicalTypeID` has this value.
+    const UNKNOWN_TYPE: u32 = u32::MAX;
+    const SET: u64 = 1 << 16;
+
+    #[inline(always)]
+    fn new(access: Access, kind: StorageKind, type_id: Option<LogicalTypeID>) -> Self {
+        let type_id = type_id.map_or(Self::UNKNOWN_TYPE, |id| id as u32);
+        let bits = access as u64 | (kind as u64) << 8 | Self::SET | u64::from(type_id) << 32;
+        Self(std::num::NonZeroU64::new(bits).expect("the marker bit is set"))
+    }
+
+    #[inline(always)]
+    fn bits(self) -> u64 {
+        self.0.get()
+    }
+
+    #[inline(always)]
+    fn access(self) -> Access {
+        const SHARED: u8 = Access::Shared as u8;
+        const EXCLUSIVE: u8 = Access::Exclusive as u8;
+        match self.bits() as u8 {
+            SHARED => Access::Shared,
+            EXCLUSIVE => Access::Exclusive,
+            _ => Access::Writable,
+        }
+    }
+
+    #[inline(always)]
+    fn kind(self) -> StorageKind {
+        const FLAT: u8 = StorageKind::Flat as u8;
+        const CONSTANT: u8 = StorageKind::Constant as u8;
+        const DICTIONARY: u8 = StorageKind::Dictionary as u8;
+        match (self.bits() >> 8) as u8 {
+            FLAT => StorageKind::Flat,
+            CONSTANT => StorageKind::Constant,
+            DICTIONARY => StorageKind::Dictionary,
+            _ => StorageKind::Other,
+        }
+    }
+
+    #[inline(always)]
+    fn type_id(self) -> Option<LogicalTypeID> {
+        let raw = (self.bits() >> 32) as u32;
+        // SAFETY: `new` stores either `UNKNOWN_TYPE` or the discriminant of a `LogicalTypeID`, a `repr(u32)` enum.
+        (raw != Self::UNKNOWN_TYPE).then(|| unsafe { std::mem::transmute::<u32, LogicalTypeID>(raw) })
+    }
+
+    #[inline(always)]
+    fn with_access(self, access: Access) -> Self {
+        Self::new(access, self.kind(), self.type_id())
+    }
+
+    #[inline(always)]
+    fn with_kind(self, kind: StorageKind) -> Self {
+        Self::new(self.access(), kind, self.type_id())
     }
 }
 
@@ -174,10 +240,7 @@ enum TypeDetails {
 pub struct Vector<'a, T: NativeElement> {
     // Ordered without padding and with boxed children: callbacks move a wrapper per argument.
     pub(crate) handle: ffi::duckdb_v2_vector_handle,
-    pub(crate) access: Access,
-    kind: StorageKind,
-    /// `None` for an id this crate does not know.
-    type_id: Option<LogicalTypeID>,
+    shape: Shape,
     logical_type: LogicalType,
     len: usize,
     /// Prepared read metadata, dropped by every operation that may replace storage.
@@ -222,11 +285,9 @@ impl<'a, T: NativeElement> Vector<'a, T> {
 
         Ok(Self {
             handle: *handle,
+            shape: Shape::new(access, kind, type_id),
             logical_type,
-            type_id,
-            kind,
             len,
-            access,
             view,
             heap: std::ptr::null_mut(),
             children,
@@ -353,7 +414,7 @@ impl<'a, T: NativeElement> Vector<'a, T> {
 
     /// Return the vector's runtime storage representation.
     pub fn storage_kind(&self) -> StorageKind {
-        self.kind
+        self.shape.kind()
     }
 
     /// Return the vector's logical type.
@@ -361,9 +422,20 @@ impl<'a, T: NativeElement> Vector<'a, T> {
         &self.logical_type
     }
 
+    #[inline(always)]
+    pub(crate) fn access(&self) -> Access {
+        self.shape.access()
+    }
+
+    /// `None` for an id this crate does not know.
+    #[inline(always)]
+    pub(crate) fn type_id(&self) -> Option<LogicalTypeID> {
+        self.shape.type_id()
+    }
+
     /// Return whether this vector is writable output that was borrowed mutably.
     pub fn is_writable(&self) -> bool {
-        self.access == Access::Writable
+        self.access() == Access::Writable
     }
 
     /// Drop the cached view and arena after a state change, e.g. set_size, and refresh the children in place.
@@ -486,7 +558,7 @@ impl<'a, T: NativeElement> Vector<'a, T> {
     /// Return the prepared read metadata, fetched once per state; `OTHER` storage has none.
     #[inline(always)]
     fn view(&self) -> Result<Option<reader::CachedReader>> {
-        if self.kind == StorageKind::Other {
+        if self.storage_kind() == StorageKind::Other {
             return Ok(None);
         }
         if let Some(view) = self.view.get() {
@@ -494,7 +566,7 @@ impl<'a, T: NativeElement> Vector<'a, T> {
         }
         let view = vector_view(self.handle)?;
         // SAFETY: DuckDB returned a current view of this vector, including its constant validity slot.
-        let view = unsafe { reader::CachedReader::new(view, self.kind, self.len) };
+        let view = unsafe { reader::CachedReader::new(view, self.storage_kind(), self.len) };
         let _ = self.view.set(view);
         Ok(Some(view))
     }
@@ -502,7 +574,7 @@ impl<'a, T: NativeElement> Vector<'a, T> {
     /// Return the data and validity buffers of flat storage from the cached view; validity is null without a mask.
     #[inline]
     pub(crate) fn flat_buffers(&self) -> Result<(*mut std::ffi::c_void, *mut u64)> {
-        if self.kind != StorageKind::Flat {
+        if self.storage_kind() != StorageKind::Flat {
             return Err(not_flat());
         }
         let view = self.view()?.expect("flat storage is readable");
@@ -609,14 +681,14 @@ impl<'a, T: NativeElement> Vector<'a, T> {
 
     #[inline]
     pub(crate) fn validate_as<U: NativeElement>(&self) -> Result<()> {
-        validate::<U>(self.type_id, &self.logical_type, self.children.as_deref())
+        validate::<U>(self.shape.type_id(), &self.logical_type, self.children.as_deref())
     }
 
     /// # Safety
     /// Reference without copying; source storage must outlive destination reads and remain unchanged.
     /// Neither vector may be written or resized, through any wrapper, while the other is read.
     pub unsafe fn reference<T2: NativeElement>(self, source: &Vector<'_, T2>) -> Result<Vector<'a, T2>> {
-        if self.access == Access::Shared {
+        if self.access() == Access::Shared {
             return Err(not_exclusive());
         }
         check_api_call!(ffi::duckdb_v2_vector_reference, self.handle, source.handle)?;
@@ -663,21 +735,21 @@ impl<'a, T: NativeElement> Vector<'a, T> {
     /// [`crate::data_chunk::DataChunk::get_vector_at_mut`], since flattening
     /// replaces storage that other wrappers could still reference.
     pub fn flatten(&mut self) -> Result<()> {
-        if self.kind == StorageKind::Flat {
+        if self.storage_kind() == StorageKind::Flat {
             return Ok(());
         }
-        if self.access == Access::Shared {
+        if self.access() == Access::Shared {
             return Err(not_exclusive());
         }
         check_api_call!(ffi::duckdb_v2_vector_flatten, self.handle)?;
 
         // Flattening replaces the buffer and child vectors, so rebuild from the handle.
-        *self = Self::from_handle(&self.handle, self.access)?;
+        *self = Self::from_handle(&self.handle, self.access())?;
         Ok(())
     }
 
     fn set_not_writable(&mut self) {
-        self.access = Access::Exclusive;
+        self.shape = self.shape.with_access(Access::Exclusive);
         if let Some(children) = &mut self.children
             && children.access == Access::Writable
         {
@@ -753,12 +825,12 @@ impl<'a, T: NativeElement> Vector<'a, T> {
 
         // The constant keeps the logical type but replaces the buffer that owned any child vectors.
         let had_children = self.children.take().is_some();
-        self.kind = StorageKind::Constant;
+        self.shape = self.shape.with_kind(StorageKind::Constant);
         self.len = count;
         self.set_not_writable();
         self.refresh_buffers()?;
         if had_children {
-            self.children = children(self.handle, self.type_id, self.access)?;
+            self.children = children(self.handle, self.shape.type_id(), self.access())?;
         }
         Ok(self)
     }
@@ -781,7 +853,7 @@ impl<'a, T: NativeElement> Vector<'a, T> {
         )?;
         // The sequence replaces the buffer that owned any child vectors.
         self.children = None;
-        self.kind = StorageKind::Other;
+        self.shape = self.shape.with_kind(StorageKind::Other);
         self.len = count;
         self.set_not_writable();
         self.refresh_buffers()?;
