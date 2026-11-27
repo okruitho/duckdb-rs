@@ -1,7 +1,7 @@
 # duckdb-neo versus the C++ API: report
 
 Branch `performance-fuzz`, based on `aggregate-performance-feedback` (`ce71c37`) plus a snapshot of its
-uncommitted work at the time (`3e3e95e`). Nothing was pushed.
+uncommitted work at the time (`3e3e95e`).
 
 ## Summary
 
