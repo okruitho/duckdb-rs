@@ -1164,11 +1164,11 @@ fn test_table_function_metrics_callback() -> Result<()> {
         fn bind(
             &self,
             context: &Context,
-            arguments: Vec<BindArgument>,
+            arguments: BindArguments<'_>,
             bind_handle: BindFunctionHandle<'_>,
         ) -> Result<usize> {
             bind_handle.add_result_column("i", &i64::logical_type(context)?)?;
-            Ok(arguments[0].value.as_ref().unwrap().get::<i32>()?.unwrap() as usize)
+            Ok(arguments.arg(0)?.resolved_value::<i32>()?.flatten().unwrap() as usize)
         }
 
         fn init_global_state(&self, _: &Context, _: &usize, _: InitColumnData<'_>) -> Result<Option<ScanCounters>> {
@@ -1191,7 +1191,7 @@ fn test_table_function_metrics_callback() -> Result<()> {
             rows: &usize,
             _: Option<&mut ()>,
             global_state: Option<&ScanCounters>,
-            mut output: DataChunkRef<'_>,
+            output: &mut DataChunk<'_>,
             _: ExecColumnInfo<'_>,
         ) -> Result<()> {
             let counters = global_state.unwrap();
