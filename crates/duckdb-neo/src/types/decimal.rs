@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// The widest `DECIMAL` DuckDB supports.
-pub const MAX_DECIMAL_WIDTH: u8 = 38;
+pub const MAX_DECIMAL_WIDTH: u32 = 38;
 
 /// Integer types DuckDB uses as the physical storage of a `DECIMAL`.
 pub trait DecimalContainer {
@@ -118,9 +118,9 @@ decimal_storage! {
 
 /// Marks a `DECIMAL` width; [`DecimalWidth`] is implemented for 1 through 38.
 #[derive(Debug)]
-pub struct Width<const WIDTH: u8>;
+pub struct Width<const WIDTH: u32>;
 
-/// Maps a `DECIMAL` width to the integer DuckDB stores it in.
+/// Maps a32`DECIMAL` width to the integer DuckDB stores it in.
 pub trait DecimalWidth {
     /// The storage integer for this width.
     type Storage: DecimalContainer + TryFrom<i128> + Copy + Debug + Eq + Ord + Hash + 'static;
@@ -164,11 +164,11 @@ decimal_widths! {
 /// Vector slots are at most 8-byte aligned, so the field can be copied but not borrowed.
 #[repr(C, packed(8))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Decimal<const WIDTH: u8, const SCALE: u8>(pub <Width<WIDTH> as DecimalWidth>::Storage)
+pub struct Decimal<const WIDTH: u32, const SCALE: u32>(pub <Width<WIDTH> as DecimalWidth>::Storage)
 where
     Width<WIDTH>: DecimalWidth;
 
-impl<const WIDTH: u8, const SCALE: u8> Decimal<WIDTH, SCALE>
+impl<const WIDTH: u32, const SCALE: u32> Decimal<WIDTH, SCALE>
 where
     Width<WIDTH>: DecimalWidth,
 {
@@ -181,7 +181,7 @@ where
     }
 }
 
-impl<const WIDTH: u8, const SCALE: u8> From<Decimal<WIDTH, SCALE>> for DecimalValue
+impl<const WIDTH: u32, const SCALE: u32> From<Decimal<WIDTH, SCALE>> for DecimalValue
 where
     Width<WIDTH>: DecimalWidth,
 {
@@ -190,7 +190,7 @@ where
     }
 }
 
-impl<const WIDTH: u8, const SCALE: u8> TryFrom<DecimalValue> for Decimal<WIDTH, SCALE>
+impl<const WIDTH: u32, const SCALE: u32> TryFrom<DecimalValue> for Decimal<WIDTH, SCALE>
 where
     Width<WIDTH>: DecimalWidth,
 {
@@ -211,7 +211,7 @@ where
     }
 }
 
-impl<const WIDTH: u8, const SCALE: u8> DuckDBType for Decimal<WIDTH, SCALE>
+impl<const WIDTH: u32, const SCALE: u32> DuckDBType for Decimal<WIDTH, SCALE>
 where
     Width<WIDTH>: DecimalWidth,
 {
@@ -225,7 +225,7 @@ where
     }
 }
 
-impl<const WIDTH: u8, const SCALE: u8> ToValue for Decimal<WIDTH, SCALE>
+impl<const WIDTH: u32, const SCALE: u32> ToValue for Decimal<WIDTH, SCALE>
 where
     Width<WIDTH>: DecimalWidth,
 {
@@ -234,7 +234,7 @@ where
     }
 }
 
-impl<const WIDTH: u8, const SCALE: u8> FromValue for Decimal<WIDTH, SCALE>
+impl<const WIDTH: u32, const SCALE: u32> FromValue for Decimal<WIDTH, SCALE>
 where
     Width<WIDTH>: DecimalWidth,
 {
@@ -244,7 +244,7 @@ where
 }
 
 // SAFETY: `validate` accepts only `DECIMAL(WIDTH, SCALE)`, which DuckDB stores as the wrapped `Storage`.
-unsafe impl<const WIDTH: u8, const SCALE: u8> NativeElement for Decimal<WIDTH, SCALE>
+unsafe impl<const WIDTH: u32, const SCALE: u32> NativeElement for Decimal<WIDTH, SCALE>
 where
     Width<WIDTH>: DecimalWidth,
 {
@@ -265,7 +265,7 @@ where
 }
 
 // SAFETY: `get` reads the validated physical slot.
-unsafe impl<const WIDTH: u8, const SCALE: u8> ReadableNativeElement for Decimal<WIDTH, SCALE>
+unsafe impl<const WIDTH: u32, const SCALE: u32> ReadableNativeElement for Decimal<WIDTH, SCALE>
 where
     Width<WIDTH>: DecimalWidth,
 {
@@ -286,7 +286,7 @@ where
 }
 
 // SAFETY: the vector stores `Native`, the value's own storage type.
-unsafe impl<const WIDTH: u8, const SCALE: u8> WritableNativeElement for Decimal<WIDTH, SCALE>
+unsafe impl<const WIDTH: u32, const SCALE: u32> WritableNativeElement for Decimal<WIDTH, SCALE>
 where
     Width<WIDTH>: DecimalWidth,
 {
@@ -306,9 +306,9 @@ where
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecimalSignature {
     /// The total number of decimal digits.
-    pub width: u8,
+    pub width: u32,
     /// The number of digits after the decimal point.
-    pub scale: u8,
+    pub scale: u32,
 }
 
 /// A DuckDB `DECIMAL` in its runtime width, scale, and scaled-integer form.
@@ -317,14 +317,14 @@ pub struct DecimalValue {
     /// The integer payload scaled by ten to [`Self::scale`].
     pub value: i128,
     /// The total number of decimal digits.
-    pub width: u8,
+    pub width: u32,
     /// The number of digits after the decimal point.
-    pub scale: u8,
+    pub scale: u32,
 }
 
 impl DecimalValue {
     /// Build a decimal from a scaled integer; checked when converted to a DuckDB value.
-    pub fn new<T: DecimalContainer>(value: T, width: u8, scale: u8) -> Self {
+    pub fn new<T: DecimalContainer>(value: T, width: u32, scale: u32) -> Self {
         Self {
             value: value.to_i128(),
             width,
@@ -381,11 +381,11 @@ impl DecimalSignature {
         if logical_type.id()? != LogicalTypeID::Decimal {
             return Err(Error::api_error("logical type is not DECIMAL"));
         }
-        let param = |index| -> Result<u8> {
+        let param = |index| -> Result<u32> {
             logical_type
                 .get_param(index)?
                 .1
-                .get::<u8>()?
+                .get::<u32>()?
                 .ok_or_else(|| Error::api_error("DECIMAL logical type is missing a parameter"))
         };
         Ok(Self {
@@ -413,8 +413,8 @@ impl ToValue for DecimalValue {
 
 impl FromValue for DecimalValue {
     fn _get_inner(value: &Value) -> Result<Self> {
-        let mut width: u8 = 0;
-        let mut scale: u8 = 0;
+        let mut width: u32 = 0;
+        let mut scale: u32 = 0;
 
         check_api_call!(
             ffi::duckdb_v2_value_get_decimal,

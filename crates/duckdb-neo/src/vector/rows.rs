@@ -256,7 +256,7 @@ leaf_rows!(
     [] String, [] UncheckedString, [] BlobValue, [] BitValue, ['s] &'s str,
     [] BigNum, [] BigNumValue,
     [] ShortDecimal, [] WordDecimal, [] LongDecimal, [] HugeDecimal,
-    [const WIDTH: u8, const SCALE: u8] Decimal<WIDTH, SCALE> where [Width<WIDTH>: DecimalWidth],
+    [const WIDTH: u32, const SCALE: u32] Decimal<WIDTH, SCALE> where [Width<WIDTH>: DecimalWidth],
     [] DateValue, [] TimeValue, [] TimeNsValue, [] TimeTzValue, [] TimestampValue, [] TimestampSecValue,
     [] TimestampMsValue, [] TimestampNsValue, [] TimestampTzValue, [] TimestampTzNsValue, [] IntervalValue,
     [] UuidValueRaw, [] Variant, [T: EnumStorage] EnumIndex<T>, [] Struct,

@@ -79,8 +79,8 @@ pub enum ValueInput<'a> {
     },
     Decimal {
         value: i128,
-        width: u8,
-        scale: u8,
+        width: u32,
+        scale: u32,
     },
     Uuid(i128),
     Bit(&'a [u8]),
