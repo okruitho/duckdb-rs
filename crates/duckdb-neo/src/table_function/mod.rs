@@ -153,7 +153,7 @@ impl<'a> BindFunctionHandle<'a> {
     }
 }
 
-fn bind_callback<T: TableFunctionCallbacks>(
+pub(crate) fn bind_callback<T: TableFunctionCallbacks>(
     context: &Context,
     info: ffi::duckdb_v2_function_bind_info_handle,
     result: ffi::duckdb_v2_table_function_bind_info_handle,

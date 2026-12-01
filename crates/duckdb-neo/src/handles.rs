@@ -285,6 +285,18 @@ impl DataSourceHandle {
 }
 
 define_handle! {
+    name: OperatorHandle,
+    handle: ffi::duckdb_v2_operator_handle,
+    destroy: ffi::duckdb_v2_operator_destroy,
+}
+
+impl OperatorHandle {
+    pub(crate) fn create<F: HasFactory + ?Sized>(link: &F) -> crate::Result<Self> {
+        check_api_call!(ffi::duckdb_v2_operator_create, link.factory()?.raw(), RET).map(Self)
+    }
+}
+
+define_handle! {
     name: ReplacementScanBuilderHandle,
     link: ReplacementScanBuilderLink,
     create: create_replacement_scan_handle,
