@@ -26,6 +26,7 @@ use crate::{
     instance::{Instance, InstanceHandle},
     logical_type::{LogicalType, LogicalTypeID},
     metrics::QueryMetrics,
+    object_cache::ObjectCache,
     query_result::{ArrowQueryResult, QueryResult},
     raw::RawExt,
     statement::{PreparedStatement, Statement, Statements},
@@ -359,6 +360,14 @@ impl Context {
     /// Access the callback's session and instance configuration.
     pub fn config(&self) -> Result<Config<'_>> {
         check_api_call!(ffi::duckdb_v2_context_get_config, self.raw(), RET).map(Config::new)
+    }
+
+    /// Borrow the object cache of the instance the callback runs on.
+    pub fn object_cache<'conn>(&'conn self) -> Result<ObjectCache<'conn>> {
+        check_api_call!(ffi::duckdb_v2_context_get_object_cache, self.raw(), RET).map(|handle| ObjectCache {
+            handle,
+            conn: PhantomData,
+        })
     }
 }
 
