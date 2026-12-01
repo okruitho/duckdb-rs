@@ -3,7 +3,8 @@
 //! DuckDB may run an operator on several threads at once: each thread processes
 //! part of the input with a local state of its own, next to a global state all
 //! threads share. Implement [`OperatorCallbacks`] to turn input chunks into
-//! output chunks, and wrap the implementation in an [`OperatorBuilder`].
+//! output chunks, and wrap the implementation in an [`OperatorBuilder`] to hand
+//! it to an [`OperatorTableFunctionBuilder`](crate::table_function::OperatorTableFunctionBuilder).
 //!
 //! Every other part of an operator is optional and has its own trait, enabled
 //! with the matching builder method:
@@ -179,7 +180,6 @@ impl<T: OperatorCallbacks> OperatorBuilder<T> {
         }
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn build<F: HasFactory + ?Sized>(&self, link: &F) -> Result<OperatorHandle> {
         let handle = OperatorHandle::create(link)?;
 

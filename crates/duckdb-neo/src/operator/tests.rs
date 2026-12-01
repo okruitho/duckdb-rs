@@ -9,74 +9,35 @@ use std::{
 use crate::{
     DuckDBType, Parameters, Result,
     bind_arguments::BindArguments,
-    builder_helpers::{OpaqueHandle, register_callback},
-    check_api_call,
     connection::{Connection, Context, SettingScope},
     data_chunk::DataChunk,
-    enums::LogicalTypeID,
+    enums::{FunctionPropertyStability, LogicalTypeID, TableFunctionProperty},
     environment::{Environment, StorageLocation},
     error::{DuckDBError, Error},
-    ffi,
-    handles::TableFunctionBuilderLink,
     operator::{
         OperatorBuilder, OperatorCallbacks, OperatorFinalizeCallbacks, OperatorInitGlobalCallbacks,
         OperatorInitLocalCallbacks, OperatorResult,
     },
-    raw::RawExt,
     signature::{FunctionParameter, FunctionParameterKind, SignatureBuilder},
-    table_function::{BindFunctionHandle, TableFunctionCallbacks, bind_callback},
+    stats::Stats,
+    table_function::{
+        BindFunctionHandle, OperatorTableFunctionBuilder, TableFunctionCallbacks, TableOperatorInput,
+        TableStatsCallbacks, TableToStringCallbacks,
+    },
     vector::Unknown,
 };
 
-use ffi::DUCKDB_V2_TABLE_OPERATOR_INPUT::{
-    DUCKDB_V2_TABLE_OPERATOR_INPUT_ARGUMENTS as ARGUMENTS, DUCKDB_V2_TABLE_OPERATOR_INPUT_TABLE as TABLE,
-};
+use TableOperatorInput::{Arguments as ARGUMENTS, Table as TABLE};
 
-/// Registers a table in-out function whose rows `op` produces from `input`.
 fn register<T: TableFunctionCallbacks, O: OperatorCallbacks<BindData = T::BindData>>(
     conn: &Connection,
     name: &str,
     signature: SignatureBuilder,
     bind: T,
     op: OperatorBuilder<O>,
-    input: ffi::DUCKDB_V2_TABLE_OPERATOR_INPUT,
+    input: TableOperatorInput,
 ) -> Result<()> {
-    let handle = conn.create_table_function_handle()?;
-    check_api_call!(
-        ffi::duckdb_v2_table_function_set_name,
-        handle.raw(),
-        name.as_ptr().cast(),
-        name.len() as u64
-    )?;
-    let signature_handle = check_api_call!(ffi::duckdb_v2_table_function_get_signature, handle.raw(), RET)?;
-    let docs = check_api_call!(ffi::duckdb_v2_table_function_get_docs, handle.raw(), RET)?;
-    signature.build(conn, &signature_handle, &docs)?;
-
-    let user_data = OpaqueHandle::new(bind);
-    check_api_call!(
-        ffi::duckdb_v2_table_function_set_user_data,
-        handle.raw(),
-        &mut user_data.to_handle()
-    )?;
-    register_callback! {
-        T = TableFunctionCallbacks,
-        cb = ffi::duckdb_v2_table_function_set_bind_callback,
-        handle = handle.raw(),
-        args = (
-            info: ffi::duckdb_v2_function_bind_info_handle,
-            result: ffi::duckdb_v2_table_function_bind_info_handle,
-        ),
-        exec = bind_callback,
-    }?;
-
-    let op = op.build(conn)?;
-    check_api_call!(
-        ffi::duckdb_v2_table_function_set_operator,
-        handle.raw(),
-        op.raw(),
-        input
-    )?;
-    conn.register_table_function_handle(handle)
+    OperatorTableFunctionBuilder::new(name, signature, bind, op, input).register(conn)
 }
 
 fn connect() -> Result<(Environment, Connection)> {
@@ -813,5 +774,153 @@ fn test_callback_failures_fail_the_query() -> Result<()> {
         let error = query_error(&conn, &format!("SELECT * FROM {name}((SELECT 1::BIGINT))"));
         assert!(error.message.contains(message), "{error}");
     }
+    Ok(())
+}
+
+fn query_strings(conn: &Connection, sql: &str, column: usize) -> Result<Vec<String>> {
+    let mut result = conn.query(sql, Parameters::None)?;
+    let mut rows = Vec::new();
+    while let Some(chunk) = result.next_chunk()? {
+        let reader = chunk.get_vector_at::<String>(column)?.reader()?;
+        rows.extend(reader.iter().map(|value| value.unwrap_or("NULL").to_owned()));
+    }
+    Ok(rows)
+}
+
+#[test]
+fn test_to_string_describes_the_function_in_plans() -> Result<()> {
+    struct Described;
+
+    impl TableFunctionCallbacks for Described {
+        type BindData = ();
+
+        fn bind(&self, context: &Context, _: BindArguments<'_>, bind_handle: BindFunctionHandle<'_>) -> Result<()> {
+            BigintColumn("doubled").declare(context, &bind_handle)
+        }
+    }
+
+    impl TableToStringCallbacks for Described {
+        fn table_to_string<F: Fn(&str, &str) -> Result<()>>(&self, _: &(), add_callback: F) -> Result<()> {
+            add_callback("Factor", "two")
+        }
+    }
+
+    let (_env, conn) = connect()?;
+    OperatorTableFunctionBuilder::new(
+        "described",
+        SignatureBuilder::new(),
+        Described,
+        OperatorBuilder::new(Double),
+        TABLE,
+    )
+    .with_to_string()
+    .register(&conn)?;
+
+    let plan = query_strings(&conn, "EXPLAIN SELECT * FROM described((SELECT 1::BIGINT))", 1)?.join("\n");
+    assert!(plan.contains("Factor") && plan.contains("two"), "{plan}");
+    assert_eq!(
+        query_i64(&conn, "SELECT sum(doubled) FROM described((SELECT 21::BIGINT))")?,
+        42
+    );
+    Ok(())
+}
+
+#[test]
+fn test_stats_narrow_the_output_columns() -> Result<()> {
+    /// Claims the column holds no NULLs.
+    struct NeverNull {
+        stats_calls: Arc<AtomicUsize>,
+    }
+
+    impl TableFunctionCallbacks for NeverNull {
+        type BindData = ();
+
+        fn bind(&self, context: &Context, _: BindArguments<'_>, bind_handle: BindFunctionHandle<'_>) -> Result<()> {
+            BigintColumn("v").declare(context, &bind_handle)
+        }
+    }
+
+    impl TableStatsCallbacks for NeverNull {
+        fn stats(&self, _: &Context, _: &(), stats: &Stats<'_>, column_index: usize) -> Result<()> {
+            assert_eq!(column_index, 0);
+            self.stats_calls.fetch_add(1, Ordering::SeqCst);
+            stats.set_can_have_null(false)
+        }
+    }
+
+    /// Produces a NULL for every input row, against what the stats claim.
+    struct Nulls;
+
+    impl OperatorCallbacks for Nulls {
+        type BindData = ();
+        type GlobalState = ();
+        type LocalState = ();
+
+        fn execute(
+            &self,
+            _: &Context,
+            _: &(),
+            _: Option<&mut ()>,
+            _: Option<&()>,
+            input: &mut DataChunk<'_>,
+            output: &mut DataChunk<'_>,
+        ) -> Result<OperatorResult> {
+            let rows = input.row_count()?;
+            let mut vector = output.get_vector_at_mut::<i64>(0)?;
+            vector.set_size(rows)?;
+            let mut writer = vector.writer()?;
+            for row in 0..rows {
+                writer.set_null(row)?;
+            }
+            Ok(OperatorResult::NeedMoreInput)
+        }
+    }
+
+    let (_env, conn) = connect()?;
+    let stats_calls = Arc::new(AtomicUsize::new(0));
+    let bind = NeverNull {
+        stats_calls: stats_calls.clone(),
+    };
+    OperatorTableFunctionBuilder::new(
+        "never_null",
+        SignatureBuilder::new(),
+        bind,
+        OperatorBuilder::new(Nulls),
+        TABLE,
+    )
+    .with_stats()
+    .register(&conn)?;
+
+    // The rows are NULL, so a folded `IS NULL` shows DuckDB applied the reported stats.
+    let rows = query_strings(
+        &conn,
+        "SELECT (v IS NULL)::VARCHAR FROM never_null((SELECT range FROM range(3)))",
+        0,
+    )?;
+    assert_eq!(rows, ["false"; 3]);
+    assert!(stats_calls.load(Ordering::SeqCst) > 0);
+    Ok(())
+}
+
+#[test]
+fn test_set_property() -> Result<()> {
+    let (_env, conn) = connect()?;
+    OperatorTableFunctionBuilder::new(
+        "stable_double",
+        SignatureBuilder::new(),
+        BigintColumn("doubled"),
+        OperatorBuilder::new(Double),
+        TABLE,
+    )
+    .set_property(TableFunctionProperty::Stability(
+        FunctionPropertyStability::ConsistentWithinQuery,
+    ))
+    .register(&conn)?;
+
+    // `duckdb_functions()` reports no stability for table functions, so only check that it still runs.
+    assert_eq!(
+        query_i64(&conn, "SELECT sum(doubled) FROM stable_double((SELECT 21::BIGINT))")?,
+        42
+    );
     Ok(())
 }
