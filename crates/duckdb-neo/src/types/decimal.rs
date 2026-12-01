@@ -340,7 +340,7 @@ impl DecimalValue {
     /// Check the signature and that the value has at most `width` digits.
     pub fn check(&self) -> Result<()> {
         DecimalSignature::from(*self).check()?;
-        if self.value.unsigned_abs() >= 10u128.pow(u32::from(self.width)) {
+        if self.value.unsigned_abs() >= 10u128.pow(self.width) {
             return Err(Error::invalid_input(format!(
                 "{} does not fit DECIMAL({}, {})",
                 self.value, self.width, self.scale

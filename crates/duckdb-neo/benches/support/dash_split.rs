@@ -8,10 +8,12 @@ use duckdb_neo::{
     bind_arguments::BindArguments,
     connection::{Connection, Context},
     data_chunk::DataChunk,
-    signature::{FunctionParameter, SignatureBuilder},
-    table_function::{
-        BindFunctionHandle, ExecColumnInfo, InitColumnData, TableFunctionBuilder, TableFunctionCallbacks,
+    data_source::{
+        DataSourceBuilder, DataSourceCallbacks, DataSourceInitGlobalCallbacks, DataSourceInitLocalCallbacks, ExecInfo,
+        InitGlobalInfo, InitLocalInfo,
     },
+    signature::{FunctionParameter, SignatureBuilder},
+    table_function::{BindFunctionHandle, TableFunctionBuilder, TableFunctionCallbacks},
     types::UncheckedString,
 };
 
@@ -29,9 +31,6 @@ pub struct SplitScan {
 
 impl TableFunctionCallbacks for DashSplit {
     type BindData = SplitBind;
-    type GlobalState = SplitScan;
-    /// Byte ranges of the parts in the current chunk.
-    type LocalState = Vec<(usize, usize)>;
 
     fn bind(
         &self,
@@ -64,28 +63,39 @@ impl TableFunctionCallbacks for DashSplit {
         bind_handle.set_cardinality(parts.min(limit), true)?;
         Ok(SplitBind { input, limit })
     }
+}
 
-    fn init_global_state(
+impl DataSourceInitGlobalCallbacks for DashSplit {
+    fn init_global(
         &self,
         _context: &Context,
         bind_data: &Self::BindData,
-        _column_data: InitColumnData<'_>,
-    ) -> Result<Option<Self::GlobalState>> {
+        _info: InitGlobalInfo<'_>,
+    ) -> Result<Self::GlobalState> {
         let cursor = (bind_data.limit > 0).then_some((0, 0));
-        Ok(Some(SplitScan {
+        Ok(SplitScan {
             cursor: Mutex::new(cursor),
-        }))
+        })
     }
+}
 
-    fn init_local_state(
+impl DataSourceInitLocalCallbacks for DashSplit {
+    fn init_local(
         &self,
         _context: &Context,
         _bind_data: &Self::BindData,
         _global_state: Option<&Self::GlobalState>,
-        _column_data: InitColumnData<'_>,
-    ) -> Result<Option<Self::LocalState>> {
-        Ok(Some(Vec::new()))
+        _info: InitLocalInfo<'_>,
+    ) -> Result<Self::LocalState> {
+        Ok(Vec::new())
     }
+}
+
+impl DataSourceCallbacks for DashSplit {
+    type BindData = SplitBind;
+    type GlobalState = SplitScan;
+    /// Byte ranges of the parts in the current chunk.
+    type LocalState = Vec<(usize, usize)>;
 
     fn exec(
         &self,
@@ -94,10 +104,10 @@ impl TableFunctionCallbacks for DashSplit {
         local_state: Option<&mut Self::LocalState>,
         global_state: Option<&Self::GlobalState>,
         output: &mut DataChunk<'_>,
-        column_info: ExecColumnInfo<'_>,
+        column_info: ExecInfo<'_>,
     ) -> Result<()> {
-        let scan = global_state.expect("init_global_state sets the scan");
-        let parts = local_state.expect("init_local_state sets the part buffer");
+        let scan = global_state.expect("init_global sets the scan");
+        let parts = local_state.expect("init_local sets the part buffer");
         let input = bind_data.input.as_str();
         let capacity = output.capacity()?;
         parts.clear();
@@ -154,7 +164,8 @@ pub fn register(conn: &Connection) -> Result<()> {
     let signature = SignatureBuilder::new()
         .param(FunctionParameter::new::<String>("input"))
         .param(FunctionParameter::new::<i64>("n"));
-    TableFunctionBuilder::new("dash_split", signature, DashSplit)
+    let source = DataSourceBuilder::new(DashSplit).with_init_global().with_init_local();
+    TableFunctionBuilder::new("dash_split", signature, DashSplit, source)
         .with_projection_pushdown(true)
         .register(conn)
 }

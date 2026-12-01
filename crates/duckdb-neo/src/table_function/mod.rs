@@ -1,19 +1,16 @@
-//! User-defined table functions and their scan lifecycle.
+//! User-defined table functions.
 //!
 //! Implement [`TableFunctionCallbacks`] to bind arguments and declare output
-//! columns, initialize shared and worker-local scan state, and produce chunks.
-//! [`TableFunctionBuilder`] registers the implementation and configures
-//! projection pushdown. Optional cardinality estimates and progress reports
-//! help DuckDB optimize query plans and track execution. Functions that can
-//! apply the query's filters themselves implement
-//! [`TableFilterPushdownCallbacks`] on top, and functions that can describe the
-//! batches they produce implement [`TablePartitioningCallbacks`]. Scans that
-//! track what they read can report it to the profiler through
-//! [`TableMetricsCallbacks`]. Readers wrapped
-//! by a [`MultiFileFunctionBuilder`](crate::multi_file::MultiFileFunctionBuilder)
-//! can also implement [`TableGetBindInfoCallbacks`] and [`TableClaimBatchCallbacks`].
+//! columns, and scan with a [`DataSourceBuilder`] that produces the rows.
+//! [`TableFunctionBuilder`] registers both and configures projection pushdown.
+//! Functions that can apply the query's filters themselves implement
+//! [`TableFilterPushdownCallbacks`], functions whose batches carry a single
+//! value for some columns implement [`TablePartitioningCallbacks`], and
+//! functions that know their columns' statistics implement [`TableStatsCallbacks`].
+//! Readers wrapped by a [`MultiFileFunctionBuilder`](crate::multi_file::MultiFileFunctionBuilder)
+//! can also implement [`TableGetBindInfoCallbacks`].
 
-use std::{any::Any, num::NonZeroUsize};
+use std::any::Any;
 
 use crate::ffi;
 
@@ -26,13 +23,12 @@ use crate::{
     },
     check_api_call,
     connection::{Context, FFILink},
-    data_chunk::DataChunk,
+    data_source::{DataSourceBuilder, DataSourceCallbacks, DataSourcePartitionDataCallbacks},
     expression::Expression,
     handles::{TableFunctionBuilderHandle, TableFunctionBuilderLink},
     logical_type::LogicalType,
     raw::{FromRaw, RawExt},
     signature::SignatureBuilder,
-    table_function::InitColumnHandle::{Global, Local},
     value::Value,
 };
 
@@ -97,115 +93,6 @@ fn bind_callback<T: TableFunctionCallbacks>(
         info,
         &mut into_opaque(bind_data)
     )
-}
-
-/// Column layout of the scan's output during the exec callback.
-///
-/// With projection pushdown enabled, the columns here are the subset of
-/// declared columns the query actually uses.
-#[derive(Debug)]
-pub struct ExecColumnInfo<'a> {
-    handle: &'a ffi::duckdb_v2_table_function_exec_info_handle,
-}
-
-impl<'a> ExecColumnInfo<'a> {
-    /// Return the number of columns the scan produces.
-    pub fn count(&self) -> Result<usize> {
-        check_api_call!(ffi::duckdb_v2_table_function_exec_get_column_count, *self.handle, RET).map(|x| x as usize)
-    }
-
-    /// Return the index of the declared column that the scan's column at `index` stands for.
-    ///
-    /// Fails if `index` is out of bounds.
-    pub fn get_column_index(&self, index: usize) -> Result<usize> {
-        check_api_call!(
-            ffi::duckdb_v2_table_function_exec_get_column_index,
-            *self.handle,
-            index as u64,
-            RET
-        )
-        .map(|x| x as usize)
-    }
-}
-
-fn exec_callback<T: TableFunctionCallbacks>(
-    context: &Context,
-    info: ffi::duckdb_v2_table_function_exec_info_handle,
-) -> Result<()> {
-    let user_data = get_callback_data!(&T, ffi::duckdb_v2_table_function_exec_get_user_data, info)?;
-    let bind_data = get_callback_data!(&T::BindData, ffi::duckdb_v2_table_function_exec_get_bind_data, info)?;
-
-    let global_state = get_callback_data!(
-        Option<&T::GlobalState>,
-        ffi::duckdb_v2_table_function_exec_get_global_state,
-        info
-    )?;
-    let local_state = get_callback_data!(
-        Option<&mut T::LocalState>,
-        ffi::duckdb_v2_table_function_exec_get_local_state,
-        info
-    )?;
-
-    let mut output_chunk = DataChunk::borrowed(
-        check_api_call!(ffi::duckdb_v2_table_function_exec_get_output_chunk, info, RET)?,
-        true,
-    )?;
-
-    T::exec(
-        user_data,
-        context,
-        bind_data,
-        local_state,
-        global_state,
-        &mut output_chunk,
-        ExecColumnInfo { handle: &info },
-    )?;
-
-    Ok(())
-}
-
-#[derive(Debug)]
-enum InitColumnHandle<'a> {
-    Local(&'a ffi::duckdb_v2_table_function_init_local_info_handle),
-    Global(&'a ffi::duckdb_v2_table_function_init_global_info_handle),
-}
-
-/// Projected-column metadata supplied during table-function initialization.
-#[derive(Debug)]
-pub struct InitColumnData<'a> {
-    handle: InitColumnHandle<'a>,
-}
-
-impl<'a> InitColumnData<'a> {
-    /// Return the number of columns the scan produces.
-    pub fn count(&self) -> Result<usize> {
-        let column_count = match self.handle {
-            Local(handle) => check_api_call!(ffi::duckdb_v2_table_function_init_local_get_column_count, *handle, RET),
-            Global(handle) => check_api_call!(ffi::duckdb_v2_table_function_init_global_get_column_count, *handle, RET),
-        }?;
-
-        Ok(column_count as usize)
-    }
-
-    /// Map a projected position to its bind-declared result-column index.
-    pub fn get_column_index(&self, projected_index: usize) -> Result<usize> {
-        let original_index = match self.handle {
-            Local(handle) => check_api_call!(
-                ffi::duckdb_v2_table_function_init_local_get_column_index,
-                *handle,
-                projected_index as u64,
-                RET
-            ),
-            Global(handle) => check_api_call!(
-                ffi::duckdb_v2_table_function_init_global_get_column_index,
-                *handle,
-                projected_index as u64,
-                RET
-            ),
-        }?;
-
-        Ok(original_index as usize)
-    }
 }
 
 /// Candidate filters and column mappings offered for pushdown.
@@ -273,99 +160,6 @@ impl<'a> PushdownData<'a> {
     }
 }
 
-fn init_global_callback<T: TableFunctionCallbacks>(
-    context: &Context,
-    info: ffi::duckdb_v2_table_function_init_global_info_handle,
-) -> Result<()> {
-    let user_data = get_callback_data!(&T, ffi::duckdb_v2_table_function_init_global_get_user_data, info)?;
-    let bind_data = get_callback_data!(
-        &T::BindData,
-        ffi::duckdb_v2_table_function_init_global_get_bind_data,
-        info
-    )?;
-
-    let global_state = T::init_global_state(user_data, context, bind_data, InitColumnData { handle: Global(&info) })?;
-    let max_threads = T::max_threads(
-        user_data,
-        context,
-        bind_data,
-        global_state.as_ref(),
-        InitColumnData { handle: Global(&info) },
-    )?;
-
-    if let Some(global_state) = global_state {
-        check_api_call!(
-            ffi::duckdb_v2_table_function_init_global_set_global_state,
-            info,
-            &mut into_opaque(global_state)
-        )?;
-    }
-
-    if let Some(max_threads) = max_threads {
-        check_api_call!(
-            ffi::duckdb_v2_table_function_init_global_set_max_threads,
-            info,
-            max_threads.get() as u64
-        )?;
-    }
-
-    Ok(())
-}
-
-fn init_local_callback<T: TableFunctionCallbacks>(
-    context: &Context,
-    info: ffi::duckdb_v2_table_function_init_local_info_handle,
-) -> Result<()> {
-    let user_data = get_callback_data!(&T, ffi::duckdb_v2_table_function_init_local_get_user_data, info)?;
-    let bind_data = get_callback_data!(
-        &T::BindData,
-        ffi::duckdb_v2_table_function_init_local_get_bind_data,
-        info
-    )?;
-    let global_state = get_callback_data!(
-        Option<&T::GlobalState>,
-        ffi::duckdb_v2_table_function_init_local_get_global_state,
-        info
-    )?;
-
-    let local_state = T::init_local_state(
-        user_data,
-        context,
-        bind_data,
-        global_state,
-        InitColumnData { handle: Local(&info) },
-    )?;
-
-    if let Some(local_state) = local_state {
-        check_api_call!(
-            ffi::duckdb_v2_table_function_init_local_set_local_state,
-            info,
-            &mut into_opaque(local_state)
-        )?;
-    }
-
-    Ok(())
-}
-
-fn progress_callback<T: TableFunctionCallbacks>(
-    context: &Context,
-    info: ffi::duckdb_v2_table_function_progress_info_handle,
-) -> Result<()> {
-    let user_data = get_callback_data!(&T, ffi::duckdb_v2_table_function_progress_get_user_data, info)?;
-    let bind_data = get_callback_data!(&T::BindData, ffi::duckdb_v2_table_function_progress_get_bind_data, info)?;
-    let global_state = get_callback_data!(
-        Option<&T::GlobalState>,
-        ffi::duckdb_v2_table_function_progress_get_global_state,
-        info
-    )?;
-
-    if let Some(progress) = T::progress(user_data, context, bind_data, global_state)? {
-        check_api_call!(ffi::duckdb_v2_table_function_progress_set_progress, info, progress)?
-    }
-
-    Ok(())
-}
-
 fn filter_pushdown_callback<T: TableFilterPushdownCallbacks>(
     context: &Context,
     info: ffi::duckdb_v2_table_function_filter_pushdown_info_handle,
@@ -394,32 +188,6 @@ fn get_bind_info_callback<T: TableGetBindInfoCallbacks>(
     T::bind_info(user_data, context, bind_data, BindInfoApi { handle: &info })
 }
 
-fn claim_batch_callback<T: TableClaimBatchCallbacks>(
-    context: &Context,
-    info: ffi::duckdb_v2_table_function_claim_batch_info_handle,
-) -> Result<()> {
-    let user_data = get_callback_data!(&T, ffi::duckdb_v2_table_function_claim_batch_get_user_data, info)?;
-    let bind_data = get_callback_data!(
-        &T::BindData,
-        ffi::duckdb_v2_table_function_claim_batch_get_bind_data,
-        info
-    )?;
-    let local_state = get_callback_data!(
-        Option<&mut T::LocalState>,
-        ffi::duckdb_v2_table_function_claim_batch_get_local_state,
-        info
-    )?;
-    let global_state = get_callback_data!(
-        Option<&T::GlobalState>,
-        ffi::duckdb_v2_table_function_claim_batch_get_global_state,
-        info
-    )?;
-
-    let result = T::claim_batch(user_data, context, bind_data, local_state, global_state)?;
-
-    check_api_call!(ffi::duckdb_v2_table_function_claim_batch_set_claimed, info, result)
-}
-
 fn stats_callback<T: TableStatsCallbacks>(
     context: &Context,
     info: ffi::duckdb_v2_table_function_stats_info_handle,
@@ -437,79 +205,6 @@ fn stats_callback<T: TableStatsCallbacks>(
     T::stats(user_data, context, bind_data, &stats, column_index)
 }
 
-/// An operator metric a scan can report through [`MetricsData::set`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ScanMetric {
-    /// `operator.rows_scanned`: the rows the scan read.
-    RowsScanned,
-    /// `operator.row_groups_scanned`: the row groups the scan read.
-    ///
-    /// A row group is the unit a format lets the scan skip, e.g. a Parquet row
-    /// group or an ORC stripe.
-    RowGroupsScanned,
-    /// `operator.total_row_groups_to_scan`: the row groups the scan read or skipped.
-    ///
-    /// Unlike the other metrics, this is the total found so far, not the amount
-    /// since the last report.
-    TotalRowGroupsToScan,
-    /// `operator.bytes_scanned`: the bytes the scan read.
-    BytesScanned,
-}
-
-impl ScanMetric {
-    /// Return the name DuckDB's profiler uses for the metric, as accepted by `tracked_metrics`.
-    pub fn name(self) -> &'static str {
-        match self {
-            ScanMetric::RowsScanned => "operator.rows_scanned",
-            ScanMetric::RowGroupsScanned => "operator.row_groups_scanned",
-            ScanMetric::TotalRowGroupsToScan => "operator.total_row_groups_to_scan",
-            ScanMetric::BytesScanned => "operator.bytes_scanned",
-        }
-    }
-}
-
-/// Callback-scoped sink for the operator metrics of a scan.
-#[derive(Debug)]
-pub struct MetricsData<'a> {
-    handle: &'a ffi::duckdb_v2_table_function_metrics_info_handle,
-}
-
-impl<'a> MetricsData<'a> {
-    /// Report `value` for `metric`. DuckDB adds up what each collection reports,
-    /// so pass the amount since the last report, except for [`ScanMetric::TotalRowGroupsToScan`].
-    pub fn set(&self, metric: ScanMetric, value: u64) -> Result<()> {
-        let name = metric.name();
-        check_api_call!(
-            ffi::duckdb_v2_table_function_metrics_set,
-            *self.handle,
-            name.as_ptr().cast(),
-            name.len() as u64,
-            value
-        )
-    }
-}
-
-fn metrics_callback<T: TableMetricsCallbacks>(
-    context: &Context,
-    info: ffi::duckdb_v2_table_function_metrics_info_handle,
-) -> Result<()> {
-    let user_data = get_callback_data!(&T, ffi::duckdb_v2_table_function_metrics_get_user_data, info)?;
-    let bind_data = get_callback_data!(&T::BindData, ffi::duckdb_v2_table_function_metrics_get_bind_data, info)?;
-    let global_state = get_callback_data!(
-        Option<&T::GlobalState>,
-        ffi::duckdb_v2_table_function_metrics_get_global_state,
-        info
-    )?;
-
-    T::metrics(
-        user_data,
-        context,
-        bind_data,
-        global_state,
-        MetricsData { handle: &info },
-    )
-}
-
 ffi_enum_redeclaration! {
     /// Whether, and how, a scan's partitions line up with a set of columns.
     ///
@@ -525,74 +220,6 @@ ffi_enum_redeclaration! {
         OverlappingPartitions = DUCKDB_V2_TABLE_PARTITION_INFO_OVERLAPPING_PARTITIONS,
         /// The produced partitions are disjoint ranges.
         DisjointPartitions = DUCKDB_V2_TABLE_PARTITION_INFO_DISJOINT_PARTITIONS,
-    }
-}
-
-/// What a downstream operator wants to know about the batch just produced.
-#[derive(Debug)]
-pub struct PartitionData<'a> {
-    handle: &'a ffi::duckdb_v2_table_function_partition_data_info_handle,
-}
-
-impl<'a> PartitionData<'a> {
-    /// Return whether a downstream operator needs this batch's ordering position.
-    pub fn requires_batch_index(&self) -> Result<bool> {
-        check_api_call!(
-            ffi::duckdb_v2_table_function_partition_data_requires_batch_index,
-            *self.handle,
-            RET
-        )
-    }
-
-    /// Return whether a downstream operator needs this batch's partitioning-column values.
-    ///
-    /// When true, call [`set_partition_value`](Self::set_partition_value) once
-    /// for every index below [`count`](Self::count).
-    pub fn requires_partition_columns(&self) -> Result<bool> {
-        check_api_call!(
-            ffi::duckdb_v2_table_function_partition_data_requires_partition_columns,
-            *self.handle,
-            RET
-        )
-    }
-
-    /// Return the number of partitioning columns values are requested for.
-    ///
-    /// Zero when [`requires_partition_columns`](Self::requires_partition_columns) is false.
-    pub fn count(&self) -> Result<usize> {
-        check_api_call!(
-            ffi::duckdb_v2_table_function_partition_data_get_partition_column_count,
-            *self.handle,
-            RET
-        )
-        .map(|column_count| column_count as usize)
-    }
-
-    /// Map a requested partitioning column to its bind-declared column index.
-    pub fn get_column_index(&self, partition_index: usize) -> Result<usize> {
-        check_api_call!(
-            ffi::duckdb_v2_table_function_partition_data_get_partition_column_index,
-            *self.handle,
-            partition_index as u64,
-            RET
-        )
-        .map(|original_index| original_index as usize)
-    }
-
-    /// Report the single value the batch carries for the partitioning column at `partition_index`.
-    ///
-    /// The value must have the declared type of the corresponding result
-    /// column. Calling this again for the same index overwrites the previous
-    /// value. Reported values only take effect together with a changed batch
-    /// index, so [`TablePartitioningCallbacks::partition_data`] must return a new
-    /// index whenever these values change.
-    pub fn set_partition_value(&self, partition_index: usize, value: &Value) -> Result<()> {
-        check_api_call!(
-            ffi::duckdb_v2_table_function_partition_data_set_partition_value,
-            *self.handle,
-            partition_index as u64,
-            value.handle
-        )
     }
 }
 
@@ -625,45 +252,6 @@ impl<'a> PartitioningData<'a> {
     }
 }
 
-fn partition_data_callback<T: TablePartitioningCallbacks>(
-    context: &Context,
-    info: ffi::duckdb_v2_table_function_partition_data_info_handle,
-) -> Result<()> {
-    let user_data = get_callback_data!(&T, ffi::duckdb_v2_table_function_partition_data_get_user_data, info)?;
-    let bind_data = get_callback_data!(
-        &T::BindData,
-        ffi::duckdb_v2_table_function_partition_data_get_bind_data,
-        info
-    )?;
-    let global_state = get_callback_data!(
-        Option<&T::GlobalState>,
-        ffi::duckdb_v2_table_function_partition_data_get_global_state,
-        info
-    )?;
-    let local_state = get_callback_data!(
-        Option<&mut T::LocalState>,
-        ffi::duckdb_v2_table_function_partition_data_get_local_state,
-        info
-    )?;
-
-    let batch_index = T::partition_data(
-        user_data,
-        context,
-        bind_data,
-        local_state,
-        global_state,
-        PartitionData { handle: &info },
-    )?;
-
-    // DuckDB validates the batch index on every call, whether or not a
-    // downstream operator ends up using it.
-    check_api_call!(
-        ffi::duckdb_v2_table_function_partition_data_set_batch_index,
-        info,
-        batch_index as u64
-    )
-}
-
 fn partitioning_callback<T: TablePartitioningCallbacks>(
     context: &Context,
     info: ffi::duckdb_v2_table_function_partitioning_info_handle,
@@ -686,22 +274,19 @@ fn partitioning_callback<T: TablePartitioningCallbacks>(
 
 /// Builds and registers a user-defined table function.
 #[derive(Debug)]
-pub struct TableFunctionBuilder<T: TableFunctionCallbacks> {
+pub struct TableFunctionBuilder<T: TableFunctionCallbacks, S: DataSourceCallbacks<BindData = T::BindData>> {
     name: String,
     signature: SignatureBuilder,
     user_data: OpaqueHandle<T>,
+    data_source: DataSourceBuilder<S>,
     projection_pushdown: bool,
-    progress_callback: ffi::duckdb_v2_table_function_progress_callback_fn,
     filter_pushdown_callback: ffi::duckdb_v2_table_function_filter_pushdown_callback_fn,
-    partition_data_callback: ffi::duckdb_v2_table_function_partition_data_callback_fn,
     partitioning_callback: ffi::duckdb_v2_table_function_partitioning_callback_fn,
     stats_callback: ffi::duckdb_v2_table_function_stats_callback_fn,
-    metrics_callback: ffi::duckdb_v2_table_function_metrics_callback_fn,
-    claim_batch_callback: ffi::duckdb_v2_table_function_claim_batch_callback_fn,
     get_bind_info_callback: ffi::duckdb_v2_table_function_get_bind_info_callback_fn,
 }
 
-impl<T: TableFilterPushdownCallbacks> TableFunctionBuilder<T> {
+impl<T: TableFilterPushdownCallbacks, S: DataSourceCallbacks<BindData = T::BindData>> TableFunctionBuilder<T, S> {
     /// Claim filters in the scan, enabling [`TableFilterPushdownCallbacks`].
     ///
     /// Without this DuckDB never offers the function its filters and applies
@@ -716,7 +301,7 @@ impl<T: TableFilterPushdownCallbacks> TableFunctionBuilder<T> {
     }
 }
 
-impl<T: TableGetBindInfoCallbacks> TableFunctionBuilder<T> {
+impl<T: TableGetBindInfoCallbacks, S: DataSourceCallbacks<BindData = T::BindData>> TableFunctionBuilder<T, S> {
     /// Enable column identifiers and reader metadata through [`TableGetBindInfoCallbacks`].
     /// Without this callback, multi-file readers match columns by name only.
     pub fn with_get_bind_info(mut self) -> Self {
@@ -729,27 +314,15 @@ impl<T: TableGetBindInfoCallbacks> TableFunctionBuilder<T> {
     }
 }
 
-impl<T: TableClaimBatchCallbacks> TableFunctionBuilder<T> {
-    /// Enable batch-based scanning through [`TableClaimBatchCallbacks`].
-    pub fn with_claim_batch(mut self) -> Self {
-        self.claim_batch_callback = callback_trampoline! {
-            T = TableClaimBatchCallbacks,
-            args = (info: ffi::duckdb_v2_table_function_claim_batch_info_handle),
-            exec = claim_batch_callback,
-        };
-        self
-    }
-}
-
-impl<T: TablePartitioningCallbacks> TableFunctionBuilder<T> {
-    /// Register both callbacks; DuckDB requires partition data when partitioning is set.
-    /// Batch indices preserve insertion order; single-value partitions can optimize aggregation.
+impl<T: TablePartitioningCallbacks, S: DataSourcePartitionDataCallbacks<BindData = T::BindData>>
+    TableFunctionBuilder<T, S>
+{
+    /// Report partitioning through [`TablePartitioningCallbacks`].
+    ///
+    /// DuckDB requires partition data along with partitioning, so this also
+    /// enables [`DataSourceBuilder::with_partition_data`].
     pub fn with_partitioning(mut self) -> Self {
-        self.partition_data_callback = callback_trampoline! {
-            T = TablePartitioningCallbacks,
-            args = (info: ffi::duckdb_v2_table_function_partition_data_info_handle),
-            exec = partition_data_callback,
-        };
+        self.data_source = self.data_source.with_partition_data();
         self.partitioning_callback = callback_trampoline! {
             T = TablePartitioningCallbacks,
             args = (info: ffi::duckdb_v2_table_function_partitioning_info_handle),
@@ -759,7 +332,7 @@ impl<T: TablePartitioningCallbacks> TableFunctionBuilder<T> {
     }
 }
 
-impl<T: TableStatsCallbacks> TableFunctionBuilder<T> {
+impl<T: TableStatsCallbacks, S: DataSourceCallbacks<BindData = T::BindData>> TableFunctionBuilder<T, S> {
     /// Enable [`TableStatsCallbacks::stats`] during query optimization.
     pub fn with_stats(mut self) -> Self {
         self.stats_callback = callback_trampoline! {
@@ -771,56 +344,29 @@ impl<T: TableStatsCallbacks> TableFunctionBuilder<T> {
     }
 }
 
-impl<T: TableMetricsCallbacks> TableFunctionBuilder<T> {
-    /// Report scan metrics to the profiler through [`TableMetricsCallbacks::metrics`].
-    pub fn with_metrics(mut self) -> Self {
-        self.metrics_callback = callback_trampoline! {
-            T = TableMetricsCallbacks,
-            args = (info: ffi::duckdb_v2_table_function_metrics_info_handle),
-            exec = metrics_callback,
-        };
-        self
-    }
-}
-
-impl<T: TableFunctionCallbacks> TableFunctionBuilder<T> {
-    /// Create a builder from a name, signature, and callback implementation.
-    pub fn new(name: &str, signature: SignatureBuilder, implementation: T) -> Self {
+impl<T: TableFunctionCallbacks, S: DataSourceCallbacks<BindData = T::BindData>> TableFunctionBuilder<T, S> {
+    /// Create a builder from a name, signature, bind implementation, and the data source it scans with.
+    pub fn new(name: &str, signature: SignatureBuilder, implementation: T, data_source: DataSourceBuilder<S>) -> Self {
         TableFunctionBuilder {
             name: name.to_string(),
             signature,
             user_data: OpaqueHandle::new(implementation),
+            data_source,
             projection_pushdown: false,
-            progress_callback: None,
             filter_pushdown_callback: None,
-            partition_data_callback: None,
             partitioning_callback: None,
-            claim_batch_callback: None,
             stats_callback: None,
-            metrics_callback: None,
             get_bind_info_callback: None,
         }
     }
 
     /// Enable or disable projection pushdown.
     ///
-    /// When enabled, [`InitColumnData`] reports only requested columns and maps
-    /// them back to the bind-declared schema. Execution output contains those
-    /// projected columns in the reported order.
+    /// When enabled, the data source's column info reports only requested
+    /// columns and maps them back to the bind-declared schema. Execution output
+    /// contains those projected columns in the reported order.
     pub fn with_projection_pushdown(mut self, projection_pushdown: bool) -> Self {
         self.projection_pushdown = projection_pushdown;
-        self
-    }
-
-    /// Report scan progress through [`TableFunctionCallbacks::progress`].
-    ///
-    /// Without this DuckDB treats the function's progress as unknown.
-    pub fn with_progress(mut self) -> Self {
-        self.progress_callback = callback_trampoline! {
-            T = TableFunctionCallbacks,
-            args = (info: ffi::duckdb_v2_table_function_progress_info_handle),
-            exec = progress_callback,
-        };
         self
     }
 
@@ -850,31 +396,12 @@ impl<T: TableFunctionCallbacks> TableFunctionBuilder<T> {
             &mut self.user_data.to_handle()
         )?;
 
-        register_callback! {
-            T = TableFunctionCallbacks,
-            cb = ffi::duckdb_v2_table_function_set_init_local_callback,
-            handle = handle.raw(),
-            args = (info: ffi::duckdb_v2_table_function_init_local_info_handle),
-            exec = init_local_callback,
-        }?;
-
-        register_callback! {
-            T = TableFunctionCallbacks,
-            cb = ffi::duckdb_v2_table_function_set_init_global_callback,
-            handle = handle.raw(),
-            args = (info: ffi::duckdb_v2_table_function_init_global_info_handle),
-            exec = init_global_callback,
-        }?;
-
-        // Only registered through `with_progress`: once a callback is set,
-        // DuckDB reports 0% instead of unknown progress when it sets no value.
-        if self.progress_callback.is_some() {
-            check_api_call!(
-                ffi::duckdb_v2_table_function_set_progress_callback,
-                handle.raw(),
-                self.progress_callback
-            )?;
-        }
+        let data_source = self.data_source.build(link)?;
+        check_api_call!(
+            ffi::duckdb_v2_table_function_set_data_source,
+            handle.raw(),
+            data_source.raw()
+        )?;
 
         // Only registered through `with_filter_pushdown`, so that DuckDB does
         // not ask a function that cannot claim any filter.
@@ -886,27 +413,11 @@ impl<T: TableFunctionCallbacks> TableFunctionBuilder<T> {
             )?;
         }
 
-        // Partitioning requires partition data; register both only when requested.
-        // The partition data callback also controls batch ordering.
-        if self.partition_data_callback.is_some() {
-            check_api_call!(
-                ffi::duckdb_v2_table_function_set_partition_data_callback,
-                handle.raw(),
-                self.partition_data_callback
-            )?;
-
+        if self.partitioning_callback.is_some() {
             check_api_call!(
                 ffi::duckdb_v2_table_function_set_partitioning_callback,
                 handle.raw(),
                 self.partitioning_callback
-            )?;
-        }
-
-        if self.claim_batch_callback.is_some() {
-            check_api_call!(
-                ffi::duckdb_v2_table_function_set_claim_batch_callback,
-                handle.raw(),
-                self.claim_batch_callback
             )?;
         }
 
@@ -926,14 +437,6 @@ impl<T: TableFunctionCallbacks> TableFunctionBuilder<T> {
             )?;
         }
 
-        if self.metrics_callback.is_some() {
-            check_api_call!(
-                ffi::duckdb_v2_table_function_set_metrics_callback,
-                handle.raw(),
-                self.metrics_callback
-            )?;
-        }
-
         register_callback! {
             T = TableFunctionCallbacks,
             cb = ffi::duckdb_v2_table_function_set_bind_callback,
@@ -943,14 +446,6 @@ impl<T: TableFunctionCallbacks> TableFunctionBuilder<T> {
                 result: ffi::duckdb_v2_table_function_bind_info_handle,
             ),
             exec = bind_callback,
-        }?;
-
-        register_callback! {
-            T = TableFunctionCallbacks,
-            cb = ffi::duckdb_v2_table_function_set_exec_callback,
-            handle = handle.raw(),
-            args = (info: ffi::duckdb_v2_table_function_exec_info_handle),
-            exec = exec_callback,
         }
     }
 
@@ -964,26 +459,13 @@ impl<T: TableFunctionCallbacks> TableFunctionBuilder<T> {
     }
 }
 
-/// Binds the schema, initializes shared and worker-local state, then produces chunks.
-/// Progress is optional; filter pushdown and partitioning use separate callback traits.
+/// Binds a table function call: validates its arguments and declares its columns.
+///
+/// The rows come from the [`DataSourceBuilder`] passed to [`TableFunctionBuilder::new`],
+/// whose callbacks read the bind data created here.
 pub trait TableFunctionCallbacks: Send + Sync + 'static {
     /// Data shared from binding through optimization and execution.
     type BindData: Any + Send + Sync;
-    /// Mutable state local to one execution worker.
-    type LocalState: Any + Send;
-    /// State shared by all workers scanning one function instance.
-    type GlobalState: Any + Send + Sync;
-
-    /// Produce one output chunk; call `set_size(0)` on vector 0 or leave it empty when exhausted.
-    fn exec(
-        &self,
-        context: &Context,
-        bind_data: &Self::BindData,
-        local_state: Option<&mut Self::LocalState>,
-        global_state: Option<&Self::GlobalState>,
-        output: &mut DataChunk<'_>,
-        column_info: ExecColumnInfo<'_>,
-    ) -> Result<()>;
 
     /// **Bind:** validate arguments, declare columns, and create shared data.
     fn bind(
@@ -992,52 +474,6 @@ pub trait TableFunctionCallbacks: Send + Sync + 'static {
         arguments: BindArguments<'_>,
         bind_handle: BindFunctionHandle<'_>,
     ) -> Result<Self::BindData>;
-
-    /// **Progress:** report execution progress from `0.0` to `1.0`.
-    ///
-    /// Only called when the function is registered with
-    /// [`TableFunctionBuilder::with_progress`]. Returning `None` reports `0.0`.
-    fn progress(
-        &self,
-        _context: &Context,
-        _bind_data: &Self::BindData,
-        _global_state: Option<&Self::GlobalState>,
-    ) -> Result<Option<f64>> {
-        Ok(None)
-    }
-
-    /// **Initialize local:** create state for one execution worker.
-    fn init_local_state(
-        &self,
-        _context: &Context,
-        _bind_data: &Self::BindData,
-        _global_state: Option<&Self::GlobalState>,
-        _column_data: InitColumnData<'_>,
-    ) -> Result<Option<Self::LocalState>> {
-        Ok(None)
-    }
-
-    /// **Initialize global:** create shared scan state.
-    fn init_global_state(
-        &self,
-        _context: &Context,
-        _bind_data: &Self::BindData,
-        _column_data: InitColumnData<'_>,
-    ) -> Result<Option<Self::GlobalState>> {
-        Ok(None)
-    }
-
-    /// **Max threads:** maximum parallel workers, called after `init_global_state`.
-    /// `None` keeps DuckDB's default of 1.
-    fn max_threads(
-        &self,
-        _context: &Context,
-        _bind_data: &Self::BindData,
-        _global_state: Option<&Self::GlobalState>,
-        _column_data: InitColumnData<'_>,
-    ) -> Result<Option<NonZeroUsize>> {
-        Ok(None)
-    }
 }
 
 /// Applies query filters inside a table function.
@@ -1058,41 +494,13 @@ pub trait TableFilterPushdownCallbacks: TableFunctionCallbacks {
     ) -> Result<()>;
 }
 
-/// Describes the batches a table function produces to DuckDB.
+/// Reports that a table function's batches carry a single value for some columns.
 ///
-/// Implement this for table functions that can report where the batch they
-/// just produced sits in the scan's order, and optionally that their partitions
-/// carry a single distinct value for some columns. Enable the callbacks with
-/// [`TableFunctionBuilder::with_partitioning`]; they are ignored, and never
-/// registered, without it.
-///
-/// Reporting batch indices makes DuckDB order the scan's output by them instead
-/// of by the order batches arrive in, which is what lets an insertion-order
-/// preserving query stay parallel. Claiming single-value partitions lets the
-/// optimizer replace a hash aggregate with a partitioned one.
+/// Claiming single-value partitions lets the optimizer replace a hash aggregate
+/// with a partitioned one. The batches are described by the data source's
+/// [`DataSourcePartitionDataCallbacks`], so both are enabled together with
+/// [`TableFunctionBuilder::with_partitioning`].
 pub trait TablePartitioningCallbacks: TableFunctionCallbacks {
-    /// **Partition data:** describe the batch [`exec`](TableFunctionCallbacks::exec) just produced.
-    ///
-    /// Runs on the worker thread that produced the batch, and only when a
-    /// downstream operator needs the batch's ordering position, the values of a
-    /// set of partitioning columns, or both; [`PartitionData`] reports which of
-    /// those were requested and receives the column values.
-    ///
-    /// The returned batch index is the batch's ordering position. It must not
-    /// decrease across successive calls on the same thread, must be unique
-    /// across threads for the ordering to be meaningful, must stay below
-    /// roughly `10^13`, and must change whenever the reported partitioning
-    /// column values change. It is reported on every call, since DuckDB
-    /// validates it even when nothing consumes it.
-    fn partition_data(
-        &self,
-        context: &Context,
-        bind_data: &Self::BindData,
-        local_state: Option<&mut Self::LocalState>,
-        global_state: Option<&Self::GlobalState>,
-        partition_data: PartitionData<'_>,
-    ) -> Result<usize>;
-
     /// **Partitioning:** report how the scan partitions a candidate `GROUP BY` column set.
     ///
     /// Runs on the planning thread, once per candidate column set, and must be
@@ -1102,16 +510,14 @@ pub trait TablePartitioningCallbacks: TableFunctionCallbacks {
     /// keeps the regular hash aggregate.
     ///
     /// Claiming single-value partitions commits
-    /// [`partition_data`](Self::partition_data) to reporting the values of
-    /// those columns for every batch.
+    /// [`partition_data`](DataSourcePartitionDataCallbacks::partition_data) to
+    /// reporting the values of those columns for every batch.
     fn partitioning(
         &self,
-        _context: &Context,
-        _bind_data: &Self::BindData,
-        _partitioning_data: PartitioningData<'_>,
-    ) -> Result<TablePartitionInfo> {
-        Ok(TablePartitionInfo::NotPartitioned)
-    }
+        context: &Context,
+        bind_data: &Self::BindData,
+        partitioning_data: PartitioningData<'_>,
+    ) -> Result<TablePartitionInfo>;
 }
 
 /// Callback-scoped access to column identifiers and reader metadata.
@@ -1164,28 +570,6 @@ pub trait TableGetBindInfoCallbacks: TableFunctionCallbacks {
     fn bind_info(&self, context: &Context, bind_data: &Self::BindData, api: BindInfoApi<'_>) -> Result<()>;
 }
 
-/// Distributes scan work across threads in batches.
-///
-/// Each scanning thread claims a batch into its local state before its first
-/// [`exec`](TableFunctionCallbacks::exec) call and whenever `exec` returns an empty
-/// output chunk. Each `exec` call produces rows only from the current batch.
-/// Returning `false` from `claim_batch` ends the scan for that thread.
-///
-/// Batch boundaries let multi-file functions preserve per-file row order across
-/// threads. The callback is only registered when
-/// [`TableFunctionBuilder::with_claim_batch`] is called.
-pub trait TableClaimBatchCallbacks: TableFunctionCallbacks {
-    /// **Claim batch:** reserve the next batch in `local_state`, returning `false` if none remain.
-    /// Other threads may block on this callback; reserve the work here and read it in `exec`.
-    fn claim_batch(
-        &self,
-        context: &Context,
-        bind_data: &Self::BindData,
-        local_state: Option<&mut Self::LocalState>,
-        global_state: Option<&Self::GlobalState>,
-    ) -> Result<bool>;
-}
-
 /// Narrows the statistics of a table function's columns during query optimization.
 ///
 /// Enable the callback with [`TableFunctionBuilder::with_stats`]; it is ignored,
@@ -1202,26 +586,6 @@ pub trait TableStatsCallbacks: TableFunctionCallbacks {
         bind_data: &Self::BindData,
         stats: &Stats<'_>,
         column_index: usize,
-    ) -> Result<()>;
-}
-
-/// Reports what a table function's scan did to DuckDB's profiler.
-///
-/// Enable the callback with [`TableFunctionBuilder::with_metrics`]; it is
-/// ignored, and never registered, without it. DuckDB calls it when it collects
-/// the scan's metrics, e.g. with profiling enabled: once from every thread that
-/// scanned, as that thread finishes. It can therefore run while other threads
-/// still scan or report, so keep the counters in the global state in atomics
-/// and read them with an exchange, so that each amount is reported once.
-pub trait TableMetricsCallbacks: TableFunctionCallbacks {
-    /// **Metrics:** report the scan's metrics through `metrics`.
-    /// `global_state` is `None` when the scan was never initialized or set no state.
-    fn metrics(
-        &self,
-        context: &Context,
-        bind_data: &Self::BindData,
-        global_state: Option<&Self::GlobalState>,
-        metrics: MetricsData<'_>,
     ) -> Result<()>;
 }
 

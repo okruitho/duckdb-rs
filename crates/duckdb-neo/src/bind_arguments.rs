@@ -181,13 +181,14 @@ mod tests {
         DuckDBType, Parameters,
         connection::{Connection, Context},
         data_chunk::{DataChunk, VectorCollection},
+        data_source::{DataSourceBuilder, DataSourceCallbacks, ExecInfo},
         enums::FunctionProperty,
         environment::{Environment, StorageLocation},
         logical_type::LogicalTypeID,
         pragma_function::{PragmaFunctionBuilder, PragmaQueryCallbacks},
         scalar::{ScalarBindCallbacks, ScalarCallbacks, ScalarFunctionBuilder},
         signature::{FunctionParameter, FunctionParameterKind, SignatureBuilder},
-        table_function::{BindFunctionHandle, ExecColumnInfo, TableFunctionBuilder, TableFunctionCallbacks},
+        table_function::{BindFunctionHandle, TableFunctionBuilder, TableFunctionCallbacks},
         vector::{Unknown, Vector},
     };
 
@@ -316,8 +317,6 @@ mod tests {
 
     impl TableFunctionCallbacks for TableProbe {
         type BindData = ();
-        type GlobalState = ();
-        type LocalState = ();
 
         fn bind(
             &self,
@@ -329,6 +328,14 @@ mod tests {
             bind_handle.add_result_column("x", &i32::logical_type(context)?)?;
             Ok(())
         }
+    }
+
+    struct NoRows;
+
+    impl DataSourceCallbacks for NoRows {
+        type BindData = ();
+        type GlobalState = ();
+        type LocalState = ();
 
         fn exec(
             &self,
@@ -337,7 +344,7 @@ mod tests {
             _: Option<&mut ()>,
             _: Option<&()>,
             _: &mut DataChunk<'_>,
-            _: ExecColumnInfo<'_>,
+            _: ExecInfo<'_>,
         ) -> Result<()> {
             Ok(())
         }
@@ -397,7 +404,13 @@ mod tests {
     fn table_function_arguments_of_every_kind() -> Result<()> {
         let (_env, conn) = connect()?;
         let snapshots = Snapshots::default();
-        TableFunctionBuilder::new("probe", all_kinds(), TableProbe(snapshots.clone())).register(&conn)?;
+        TableFunctionBuilder::new(
+            "probe",
+            all_kinds(),
+            TableProbe(snapshots.clone()),
+            DataSourceBuilder::new(NoRows),
+        )
+        .register(&conn)?;
 
         conn.execute(
             format!("SELECT * FROM probe{}", all_kinds_call(KWARGS, "=")),

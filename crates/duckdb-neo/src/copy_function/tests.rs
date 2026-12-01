@@ -9,6 +9,10 @@ use crate::{
         CopyToStatisticsCallbacks,
     },
     data_chunk::DataChunk,
+    data_source::{
+        DataSourceBuilder, DataSourceCallbacks, DataSourceInitGlobalCallbacks, DataSourceInitLocalCallbacks, ExecInfo,
+        InitGlobalInfo, InitLocalInfo,
+    },
     environment::{Environment, StorageLocation},
     file::{File, FileBuilder, FileSystem},
     logical_type::LogicalTypeID,
@@ -361,6 +365,7 @@ fn test_copy_return_stats_requires_statistics() -> crate::Result<()> {
     Ok(())
 }
 
+#[derive(Clone)]
 struct RangeSource {
     total_rows: usize,
     cardinality_error: bool,
@@ -369,8 +374,6 @@ struct RangeSource {
 
 impl CopyFromFunctionCallbacks for RangeSource {
     type BindData = usize;
-    type LocalState = usize;
-    type GlobalState = usize;
 
     fn bind(
         &self,
@@ -394,36 +397,40 @@ impl CopyFromFunctionCallbacks for RangeSource {
             is_exact: true,
         }))
     }
+}
 
-    fn init_global_state(
+impl DataSourceInitGlobalCallbacks for RangeSource {
+    fn init_global(
         &self,
         context: &Context,
         _bind_data: &Self::BindData,
-    ) -> crate::Result<Option<Self::GlobalState>> {
+        info: InitGlobalInfo<'_>,
+    ) -> crate::Result<Self::GlobalState> {
         context.config()?;
-        Ok(Some(self.total_rows))
+        if let Some(max_threads) = self.max_threads.clone()? {
+            info.set_max_threads(max_threads)?;
+        }
+        Ok(self.total_rows)
     }
+}
 
-    fn max_threads(
-        &self,
-        context: &Context,
-        _bind_data: &Self::BindData,
-        global_state: Option<&Self::GlobalState>,
-    ) -> crate::Result<Option<NonZeroUsize>> {
-        context.config()?;
-        assert_eq!(global_state, Some(&self.total_rows));
-        self.max_threads.clone()
-    }
-
-    fn init_local_state(
+impl DataSourceInitLocalCallbacks for RangeSource {
+    fn init_local(
         &self,
         _context: &Context,
         _bind_data: &Self::BindData,
         global_state: Option<&Self::GlobalState>,
-    ) -> crate::Result<Option<Self::LocalState>> {
+        _info: InitLocalInfo<'_>,
+    ) -> crate::Result<Self::LocalState> {
         assert_eq!(global_state, Some(&self.total_rows));
-        Ok(Some(0))
+        Ok(0)
     }
+}
+
+impl DataSourceCallbacks for RangeSource {
+    type BindData = usize;
+    type GlobalState = usize;
+    type LocalState = usize;
 
     fn exec(
         &self,
@@ -432,6 +439,7 @@ impl CopyFromFunctionCallbacks for RangeSource {
         local_state: Option<&mut Self::LocalState>,
         _global_state: Option<&Self::GlobalState>,
         output: &mut DataChunk<'_>,
+        _exec_info: ExecInfo<'_>,
     ) -> crate::Result<()> {
         let produced = local_state.expect("local state must be set");
         let remaining = self.total_rows.saturating_sub(*produced);
@@ -449,6 +457,10 @@ impl CopyFromFunctionCallbacks for RangeSource {
     }
 }
 
+fn range_source(source: RangeSource) -> DataSourceBuilder<RangeSource> {
+    DataSourceBuilder::new(source).with_init_global().with_init_local()
+}
+
 #[test]
 pub fn test_copy_from_function() -> crate::Result<()> {
     let env = Environment::new().expect("Failed to create environment");
@@ -457,16 +469,14 @@ pub fn test_copy_from_function() -> crate::Result<()> {
         .expect("Failed to open in-memory database");
     let conn = instance.connect().expect("Failed to connect to database");
 
-    CopyFunctionBuilder::new(
-        "rangesource",
-        RangeSource {
-            total_rows: 7,
-            cardinality_error: false,
-            max_threads: Ok(NonZeroUsize::new(1)),
-        },
-    )
-    .register_from(&conn)
-    .expect("Failed to register copy-from function");
+    let source = RangeSource {
+        total_rows: 7,
+        cardinality_error: false,
+        max_threads: Ok(NonZeroUsize::new(1)),
+    };
+    CopyFunctionBuilder::new("rangesource", source.clone())
+        .register_from(&conn, range_source(source))
+        .expect("Failed to register copy-from function");
 
     conn.execute("CREATE TABLE t(i BIGINT)", Parameters::None)
         .expect("Failed to create table");
@@ -499,15 +509,12 @@ fn test_copy_from_callback_errors() -> crate::Result<()> {
     for (cardinality_error, message) in [(true, "cardinality unavailable"), (false, "max threads unavailable")] {
         let env = Environment::new()?;
         let conn = env.open(StorageLocation::InMemory)?.connect()?;
-        CopyFunctionBuilder::new(
-            "callback_error",
-            RangeSource {
-                total_rows: 7,
-                cardinality_error,
-                max_threads: Err(crate::Error::invalid_input("max threads unavailable")),
-            },
-        )
-        .register_from(&conn)?;
+        let source = RangeSource {
+            total_rows: 7,
+            cardinality_error,
+            max_threads: Err(crate::Error::invalid_input("max threads unavailable")),
+        };
+        CopyFunctionBuilder::new("callback_error", source.clone()).register_from(&conn, range_source(source))?;
         conn.execute("CREATE TABLE t(i BIGINT)", Parameters::None)?;
 
         let error = conn
@@ -595,8 +602,6 @@ impl CopyToFunctionCallbacks for EchoFormat {
 
 impl CopyFromFunctionCallbacks for EchoFormat {
     type BindData = ();
-    type LocalState = usize;
-    type GlobalState = ();
 
     fn bind(
         &self,
@@ -613,15 +618,18 @@ impl CopyFromFunctionCallbacks for EchoFormat {
         assert_eq!(String::from_value(&value)?, Some("roundtrip".to_string()));
         Ok(())
     }
+}
 
-    fn init_local_state(
-        &self,
-        _context: &Context,
-        _bind_data: &Self::BindData,
-        _global_state: Option<&Self::GlobalState>,
-    ) -> crate::Result<Option<Self::LocalState>> {
-        Ok(Some(0))
+impl DataSourceInitLocalCallbacks for EchoFormat {
+    fn init_local(&self, _: &Context, _: &(), _: Option<&()>, _: InitLocalInfo<'_>) -> crate::Result<usize> {
+        Ok(0)
     }
+}
+
+impl DataSourceCallbacks for EchoFormat {
+    type BindData = ();
+    type GlobalState = ();
+    type LocalState = usize;
 
     fn exec(
         &self,
@@ -630,6 +638,7 @@ impl CopyFromFunctionCallbacks for EchoFormat {
         local_state: Option<&mut Self::LocalState>,
         _global_state: Option<&Self::GlobalState>,
         output: &mut DataChunk<'_>,
+        _exec_info: ExecInfo<'_>,
     ) -> crate::Result<()> {
         let produced = local_state.expect("local state must be set");
         let batch = if *produced == 0 { 2 } else { 0 };
@@ -655,7 +664,7 @@ pub fn test_copy_to_and_from_function() -> crate::Result<()> {
     let conn = instance.connect().expect("Failed to connect to database");
 
     CopyFunctionBuilder::new("echoformat", EchoFormat)
-        .register_to_and_from(&conn)
+        .register_to_and_from(&conn, DataSourceBuilder::new(EchoFormat).with_init_local())
         .expect("Failed to register combined copy function");
 
     conn.execute("CREATE TABLE t(i BIGINT)", Parameters::None)

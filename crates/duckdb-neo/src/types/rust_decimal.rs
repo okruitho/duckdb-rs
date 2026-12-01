@@ -11,15 +11,15 @@ use crate::{
 };
 
 /// Widest `DECIMAL` whose values all fit `rust_decimal`'s 96-bit mantissa.
-const MAX_RUST_DECIMAL_WIDTH: u8 = 28;
+const MAX_RUST_DECIMAL_WIDTH: u32 = 28;
 
 /// Uses the smallest fitting `DECIMAL` width.
 /// Values needing 29 digits exceed the vector reader's width limit; read them through [`Value`].
 impl From<rust_decimal::Decimal> for DecimalValue {
     fn from(value: rust_decimal::Decimal) -> Self {
         let mantissa = value.mantissa();
-        let digits = mantissa.unsigned_abs().checked_ilog10().map_or(1, |digits| digits + 1) as u8;
-        let scale = value.scale() as u8;
+        let digits = mantissa.unsigned_abs().checked_ilog10().map_or(1, |digits| digits + 1);
+        let scale = value.scale();
         Self {
             value: mantissa,
             width: digits.max(scale),
@@ -33,7 +33,7 @@ impl TryFrom<DecimalValue> for rust_decimal::Decimal {
     type Error = rust_decimal::Error;
 
     fn try_from(value: DecimalValue) -> std::result::Result<Self, Self::Error> {
-        Self::try_from_i128_with_scale(value.value, u32::from(value.scale))
+        Self::try_from_i128_with_scale(value.value, value.scale)
     }
 }
 
@@ -93,7 +93,7 @@ unsafe impl ReadableNativeElement for rust_decimal::Decimal {
                 _ => (*(data as *const HugeDecimal).add(physical)).0,
             }
         };
-        rust_decimal::Decimal::from_i128_with_scale(value, u32::from(scale))
+        rust_decimal::Decimal::from_i128_with_scale(value, scale)
     }
 }
 
@@ -110,7 +110,7 @@ unsafe impl WritableNativeElement for rust_decimal::Decimal {
     ) -> Result<()> {
         let DecimalSignature { width, scale } = vector.vector().decimal_signature()?;
         let from_scale = value.scale();
-        let to_scale = u32::from(scale);
+        let to_scale = scale;
         let scaled = if from_scale <= to_scale {
             10i128
                 .checked_pow(to_scale - from_scale)
@@ -268,7 +268,7 @@ mod tests {
             );
 
             assert!(vector.writer()?.set(0, &dec("1.234")).is_err());
-            let too_big = 10i128.pow(u32::from(width) - 2);
+            let too_big = 10i128.pow(width - 2);
             let error = vector
                 .writer()?
                 .set(0, &rust_decimal::Decimal::from_i128_with_scale(too_big, 0))

@@ -11,6 +11,12 @@ use crate::{
     bind_arguments::BindArguments,
     connection::{Context, SettingScope},
     data_chunk::DataChunk,
+    data_source::{
+        DataSourceBuilder, DataSourceCallbacks, DataSourceClaimBatchCallbacks, DataSourceInitGlobalCallbacks,
+        DataSourceInitLocalCallbacks, DataSourceMetricsCallbacks, DataSourcePartitionDataCallbacks,
+        DataSourceProgressCallbacks, ExecInfo, InitGlobalInfo, InitLocalInfo, MetricsInfo, PartitionDataInfo,
+        ScanMetric,
+    },
     environment::{Environment, StorageLocation},
     error::Error,
     expression::ExpressionType,
@@ -18,10 +24,9 @@ use crate::{
     metrics::QueryMetricsNode,
     signature::{FunctionParameter, SignatureBuilder},
     table_function::{
-        BindFunctionHandle, ExecColumnInfo, InitColumnData, MetricsData, OrderPreservation, PartitionData,
-        PartitioningData, PushdownData, ScanMetric, TableClaimBatchCallbacks, TableFilterPushdownCallbacks,
-        TableFunctionBuilder, TableFunctionCallbacks, TableMetricsCallbacks, TablePartitionInfo,
-        TablePartitioningCallbacks, TableStatsCallbacks,
+        BindFunctionHandle, OrderPreservation, PartitioningData, PushdownData, TableFilterPushdownCallbacks,
+        TableFunctionBuilder, TableFunctionCallbacks, TablePartitionInfo, TablePartitioningCallbacks,
+        TableStatsCallbacks,
     },
     types::HugeInt,
 };
@@ -39,15 +44,16 @@ fn test_table_function() -> Result<()> {
     }
 
     struct MyTableFunction {
-        base: i32,
         pushdown_called: Arc<AtomicBool>,
+    }
+
+    struct MyScan {
+        base: i32,
         progress_called: Arc<AtomicBool>,
     }
 
     impl TableFunctionCallbacks for MyTableFunction {
         type BindData = BindData;
-        type GlobalState = GlobalStateCounter;
-        type LocalState = i32;
 
         fn bind(
             &self,
@@ -71,65 +77,12 @@ fn test_table_function() -> Result<()> {
                 accepted_threshold: Mutex::new(None),
             })
         }
+    }
 
-        fn init_global_state(
-            &self,
-            _context: &Context,
-            bind_data: &Self::BindData,
-            column_data: InitColumnData<'_>,
-        ) -> Result<Option<Self::GlobalState>> {
-            assert_eq!(bind_data.size, 10);
-            assert_eq!(column_data.count()?, 1);
-
-            Ok(Some(GlobalStateCounter {
-                max_rounds: 1_000,
-                count: Mutex::new(0),
-            }))
-        }
-
-        fn max_threads(
-            &self,
-            context: &Context,
-            bind_data: &Self::BindData,
-            global_state: Option<&Self::GlobalState>,
-            column_data: InitColumnData<'_>,
-        ) -> Result<Option<NonZeroUsize>> {
-            assert_eq!(bind_data.size, 10);
-            assert_eq!(global_state.map(|state| state.max_rounds), Some(1_000));
-            assert_eq!(column_data.count()?, 1);
-            context.config()?;
-            Ok(NonZeroUsize::new(12))
-        }
-
-        fn init_local_state(
-            &self,
-            _context: &Context,
-            bind_data: &Self::BindData,
-            _global_state: Option<&Self::GlobalState>,
-            _column_data: InitColumnData<'_>,
-        ) -> Result<Option<Self::LocalState>> {
-            assert_eq!(bind_data.size, 10);
-            Ok(Some(100))
-        }
-
-        fn progress(
-            &self,
-            _context: &Context,
-            bind_data: &Self::BindData,
-            global_state: Option<&Self::GlobalState>,
-        ) -> Result<Option<f64>> {
-            assert_eq!(bind_data.size, 10);
-            let global_state = global_state.unwrap();
-            let prog = global_state
-                .count
-                .lock()
-                .map(|count| Some(*count as f64 / global_state.max_rounds as f64))
-                .map_err(|e| Error::api_error(format!("Failed to acquire lock on global state: {}", e)))?;
-
-            assert!(prog.is_some_and(|fraction| (0.0..=1.0).contains(&fraction)));
-            self.progress_called.store(true, Ordering::SeqCst);
-            Ok(prog)
-        }
+    impl DataSourceCallbacks for MyScan {
+        type BindData = BindData;
+        type GlobalState = GlobalStateCounter;
+        type LocalState = i32;
 
         fn exec(
             &self,
@@ -138,7 +91,7 @@ fn test_table_function() -> Result<()> {
             local_state: Option<&mut Self::LocalState>,
             global_state: Option<&Self::GlobalState>,
             output: &mut DataChunk<'_>,
-            _column_info: ExecColumnInfo<'_>,
+            _exec_info: ExecInfo<'_>,
         ) -> Result<()> {
             let mut output_vector = output.get_vector_at_mut::<i32>(0)?;
 
@@ -170,6 +123,61 @@ fn test_table_function() -> Result<()> {
             *count += 1;
 
             Ok(())
+        }
+    }
+
+    impl DataSourceInitGlobalCallbacks for MyScan {
+        fn init_global(
+            &self,
+            context: &Context,
+            bind_data: &Self::BindData,
+            info: InitGlobalInfo<'_>,
+        ) -> Result<Self::GlobalState> {
+            assert_eq!(bind_data.size, 10);
+            assert_eq!(info.count()?, 1);
+            context.config()?;
+            info.set_max_threads(NonZeroUsize::new(12).unwrap())?;
+
+            Ok(GlobalStateCounter {
+                max_rounds: 1_000,
+                count: Mutex::new(0),
+            })
+        }
+    }
+
+    impl DataSourceInitLocalCallbacks for MyScan {
+        fn init_local(
+            &self,
+            _context: &Context,
+            bind_data: &Self::BindData,
+            global_state: Option<&Self::GlobalState>,
+            info: InitLocalInfo<'_>,
+        ) -> Result<Self::LocalState> {
+            assert_eq!(bind_data.size, 10);
+            assert_eq!(global_state.map(|state| state.max_rounds), Some(1_000));
+            assert_eq!(info.count()?, 1);
+            Ok(100)
+        }
+    }
+
+    impl DataSourceProgressCallbacks for MyScan {
+        fn progress(
+            &self,
+            _context: &Context,
+            bind_data: &Self::BindData,
+            global_state: Option<&Self::GlobalState>,
+        ) -> Result<Option<f64>> {
+            assert_eq!(bind_data.size, 10);
+            let global_state = global_state.unwrap();
+            let prog = global_state
+                .count
+                .lock()
+                .map(|count| Some(*count as f64 / global_state.max_rounds as f64))
+                .map_err(|e| Error::api_error(format!("Failed to acquire lock on global state: {}", e)))?;
+
+            assert!(prog.is_some_and(|fraction| (0.0..=1.0).contains(&fraction)));
+            self.progress_called.store(true, Ordering::SeqCst);
+            Ok(prog)
         }
     }
 
@@ -230,13 +238,17 @@ fn test_table_function() -> Result<()> {
         "my_table_function",
         SignatureBuilder::new().param(FunctionParameter::new::<i32>("offset")),
         MyTableFunction {
-            base: 42,
             pushdown_called: pushdown_called.clone(),
-            progress_called: progress_called.clone(),
         },
+        DataSourceBuilder::new(MyScan {
+            base: 42,
+            progress_called: progress_called.clone(),
+        })
+        .with_init_global()
+        .with_init_local()
+        .with_progress(),
     )
     .with_filter_pushdown()
-    .with_progress()
     .register(&conn)?;
 
     // Each batch starts at 142; the pushed filter keeps 146..152.
@@ -280,6 +292,9 @@ fn test_table_function_partitioning() -> Result<()> {
 
     struct PartitionedFunction {
         partitioning_calls: Arc<AtomicUsize>,
+    }
+
+    struct PartitionedScan {
         partition_data_calls: Arc<AtomicUsize>,
         partition_value_calls: Arc<AtomicUsize>,
         local_init_calls: Arc<AtomicUsize>,
@@ -287,8 +302,6 @@ fn test_table_function_partitioning() -> Result<()> {
 
     impl TableFunctionCallbacks for PartitionedFunction {
         type BindData = ();
-        type GlobalState = AtomicUsize;
-        type LocalState = Option<ProducedBatch>;
 
         fn bind(
             &self,
@@ -302,36 +315,12 @@ fn test_table_function_partitioning() -> Result<()> {
 
             Ok(())
         }
+    }
 
-        fn init_global_state(
-            &self,
-            _context: &Context,
-            _bind_data: &Self::BindData,
-            _column_data: InitColumnData<'_>,
-        ) -> Result<Option<Self::GlobalState>> {
-            Ok(Some(AtomicUsize::new(0)))
-        }
-
-        fn max_threads(
-            &self,
-            _context: &Context,
-            _bind_data: &Self::BindData,
-            _global_state: Option<&Self::GlobalState>,
-            _column_data: InitColumnData<'_>,
-        ) -> Result<Option<NonZeroUsize>> {
-            Ok(NonZeroUsize::new(4))
-        }
-
-        fn init_local_state(
-            &self,
-            _context: &Context,
-            _bind_data: &Self::BindData,
-            _global_state: Option<&Self::GlobalState>,
-            _column_data: InitColumnData<'_>,
-        ) -> Result<Option<Self::LocalState>> {
-            self.local_init_calls.fetch_add(1, Ordering::SeqCst);
-            Ok(Some(None))
-        }
+    impl DataSourceCallbacks for PartitionedScan {
+        type BindData = ();
+        type GlobalState = AtomicUsize;
+        type LocalState = Option<ProducedBatch>;
 
         fn exec(
             &self,
@@ -340,7 +329,7 @@ fn test_table_function_partitioning() -> Result<()> {
             local_state: Option<&mut Self::LocalState>,
             global_state: Option<&Self::GlobalState>,
             output: &mut DataChunk<'_>,
-            _column_info: ExecColumnInfo<'_>,
+            _exec_info: ExecInfo<'_>,
         ) -> Result<()> {
             let batch_index = global_state.unwrap().fetch_add(1, Ordering::SeqCst);
 
@@ -369,6 +358,26 @@ fn test_table_function_partitioning() -> Result<()> {
         }
     }
 
+    impl DataSourceInitGlobalCallbacks for PartitionedScan {
+        fn init_global(&self, _: &Context, _: &(), info: InitGlobalInfo<'_>) -> Result<Self::GlobalState> {
+            info.set_max_threads(NonZeroUsize::new(4).unwrap())?;
+            Ok(AtomicUsize::new(0))
+        }
+    }
+
+    impl DataSourceInitLocalCallbacks for PartitionedScan {
+        fn init_local(
+            &self,
+            _: &Context,
+            _: &(),
+            _: Option<&Self::GlobalState>,
+            _: InitLocalInfo<'_>,
+        ) -> Result<Self::LocalState> {
+            self.local_init_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(None)
+        }
+    }
+
     impl TablePartitioningCallbacks for PartitionedFunction {
         fn partitioning(
             &self,
@@ -389,14 +398,16 @@ fn test_table_function_partitioning() -> Result<()> {
                 TablePartitionInfo::NotPartitioned
             })
         }
+    }
 
+    impl DataSourcePartitionDataCallbacks for PartitionedScan {
         fn partition_data(
             &self,
             context: &Context,
             _bind_data: &Self::BindData,
             local_state: Option<&mut Self::LocalState>,
             _global_state: Option<&Self::GlobalState>,
-            partition_data: PartitionData<'_>,
+            partition_data: PartitionDataInfo<'_>,
         ) -> Result<usize> {
             self.partition_data_calls.fetch_add(1, Ordering::SeqCst);
 
@@ -439,10 +450,14 @@ fn test_table_function_partitioning() -> Result<()> {
         SignatureBuilder::new(),
         PartitionedFunction {
             partitioning_calls: partitioning_calls.clone(),
+        },
+        DataSourceBuilder::new(PartitionedScan {
             partition_data_calls: partition_data_calls.clone(),
             partition_value_calls: partition_value_calls.clone(),
             local_init_calls: local_init_calls.clone(),
-        },
+        })
+        .with_init_global()
+        .with_init_local(),
     )
     .with_partitioning()
     .register(&conn)?;
@@ -560,10 +575,42 @@ struct ProjectionScan {
     _lifetime: TableLifecycleToken,
 }
 
+impl ProjectionScan {
+    /// One instance binds and another scans; both count as user data.
+    fn register(
+        conn: &crate::connection::Connection,
+        name: &str,
+        states: bool,
+        max_threads: Result<Option<NonZeroUsize>>,
+        counters: &[Arc<TableLifecycleCounter>; 4],
+        mappings: &Arc<Mutex<Vec<Vec<usize>>>>,
+    ) -> Result<()> {
+        let new = || ProjectionScan {
+            states,
+            max_threads: max_threads.clone(),
+            counters: counters.clone(),
+            mappings: mappings.clone(),
+            _lifetime: TableLifecycleToken::new(&counters[0]),
+        };
+        let source = DataSourceBuilder::new(new());
+        let source = if states {
+            source.with_init_global().with_init_local()
+        } else {
+            source
+        };
+        TableFunctionBuilder::new(
+            name,
+            SignatureBuilder::new().param(FunctionParameter::new::<i32>("rows")),
+            new(),
+            source,
+        )
+        .with_projection_pushdown(true)
+        .register(conn)
+    }
+}
+
 impl TableFunctionCallbacks for ProjectionScan {
     type BindData = ProjectionBindData;
-    type GlobalState = TableLifecycleToken;
-    type LocalState = TableLifecycleToken;
 
     fn bind(
         &self,
@@ -582,43 +629,46 @@ impl TableFunctionCallbacks for ProjectionScan {
             _lifetime: TableLifecycleToken::new(&self.counters[1]),
         })
     }
+}
 
-    fn init_global_state(
+impl DataSourceInitGlobalCallbacks for ProjectionScan {
+    fn init_global(
         &self,
         _context: &Context,
         _bind_data: &Self::BindData,
-        columns: InitColumnData<'_>,
-    ) -> Result<Option<Self::GlobalState>> {
+        columns: InitGlobalInfo<'_>,
+    ) -> Result<Self::GlobalState> {
+        let state = TableLifecycleToken::new(&self.counters[2]);
         let mapping = (0..columns.count()?)
             .map(|index| columns.get_column_index(index))
             .collect::<Result<Vec<_>>>()?;
         assert!(columns.get_column_index(columns.count()?).is_err());
         self.mappings.lock().unwrap().push(mapping);
-        Ok(self.states.then(|| TableLifecycleToken::new(&self.counters[2])))
+        if let Some(max_threads) = self.max_threads.clone()? {
+            columns.set_max_threads(max_threads)?;
+        }
+        Ok(state)
     }
+}
 
-    fn max_threads(
+impl DataSourceInitLocalCallbacks for ProjectionScan {
+    fn init_local(
         &self,
         _context: &Context,
         _bind_data: &Self::BindData,
         global_state: Option<&Self::GlobalState>,
-        _column_data: InitColumnData<'_>,
-    ) -> Result<Option<NonZeroUsize>> {
-        assert_eq!(global_state.is_some(), self.states);
-        self.max_threads.clone()
-    }
-
-    fn init_local_state(
-        &self,
-        _context: &Context,
-        _bind_data: &Self::BindData,
-        global_state: Option<&Self::GlobalState>,
-        columns: InitColumnData<'_>,
-    ) -> Result<Option<Self::LocalState>> {
-        assert_eq!(global_state.is_some(), self.states);
+        columns: InitLocalInfo<'_>,
+    ) -> Result<Self::LocalState> {
+        assert!(global_state.is_some());
         assert!(columns.count()? > 0);
-        Ok(self.states.then(|| TableLifecycleToken::new(&self.counters[3])))
+        Ok(TableLifecycleToken::new(&self.counters[3]))
     }
+}
+
+impl DataSourceCallbacks for ProjectionScan {
+    type BindData = ProjectionBindData;
+    type GlobalState = TableLifecycleToken;
+    type LocalState = TableLifecycleToken;
 
     fn exec(
         &self,
@@ -627,7 +677,7 @@ impl TableFunctionCallbacks for ProjectionScan {
         local_state: Option<&mut Self::LocalState>,
         global_state: Option<&Self::GlobalState>,
         output: &mut DataChunk<'_>,
-        columns: ExecColumnInfo<'_>,
+        columns: ExecInfo<'_>,
     ) -> Result<()> {
         assert_eq!(global_state.is_some(), self.states);
         assert_eq!(local_state.is_some(), self.states);
@@ -655,19 +705,7 @@ fn test_table_function_projection_lifecycle() -> Result<()> {
             let env = Environment::new()?;
             let instance = env.open(StorageLocation::InMemory)?;
             let conn = instance.connect()?;
-            TableFunctionBuilder::new(
-                "projection_scan",
-                SignatureBuilder::new().param(FunctionParameter::new::<i32>("rows")),
-                ProjectionScan {
-                    states,
-                    max_threads: Ok(None),
-                    counters: counters.clone(),
-                    mappings: mappings.clone(),
-                    _lifetime: TableLifecycleToken::new(&counters[0]),
-                },
-            )
-            .with_projection_pushdown(true)
-            .register(&conn)?;
+            ProjectionScan::register(&conn, "projection_scan", states, Ok(None), &counters, &mappings)?;
 
             let mut result = conn.query("SELECT second FROM projection_scan(5000)", Parameters::None)?;
             let mut rows = Vec::new();
@@ -678,13 +716,13 @@ fn test_table_function_projection_lifecycle() -> Result<()> {
                 }
             }
             assert_eq!(rows, (10_000..15_000).map(Some).collect::<Vec<_>>());
-            assert!(mappings.lock().unwrap().contains(&vec![1]));
+            assert_eq!(mappings.lock().unwrap().contains(&vec![1]), states);
 
             let mut count = conn.query("SELECT count(*) FROM projection_scan(5000)", Parameters::None)?;
             let chunk = count.next_chunk()?.expect("count returns one row");
             assert_eq!(chunk.get_vector_at::<i64>(0)?.reader()?.get(0)?, Some(&5_000));
             assert!(count.next_chunk()?.is_none());
-            assert!(mappings.lock().unwrap().contains(&vec![0]));
+            assert_eq!(mappings.lock().unwrap().contains(&vec![0]), states);
 
             let mut empty = conn.query("SELECT * FROM projection_scan(NULL)", Parameters::None)?;
             assert!(empty.next_chunk()?.is_none());
@@ -705,22 +743,18 @@ fn test_table_function_max_threads_error() -> Result<()> {
         let env = Environment::new()?;
         let instance = env.open(StorageLocation::InMemory)?;
         let conn = instance.connect()?;
-        TableFunctionBuilder::new(
+        ProjectionScan::register(
+            &conn,
             "max_threads_error",
-            SignatureBuilder::new().param(FunctionParameter::new::<i32>("rows")),
-            ProjectionScan {
-                states: true,
-                max_threads: Err(Error::invalid_input("max threads unavailable")),
-                counters: counters.clone(),
-                mappings: Arc::new(Mutex::new(Vec::new())),
-                _lifetime: TableLifecycleToken::new(&counters[0]),
-            },
-        )
-        .register(&conn)?;
+            true,
+            Err(Error::invalid_input("max threads unavailable")),
+            &counters,
+            &Arc::new(Mutex::new(Vec::new())),
+        )?;
         let error = conn
             .query("SELECT * FROM max_threads_error(1)", Parameters::None)
             .and_then(|mut result| result.drain())
-            .expect_err("max_threads error must fail the scan");
+            .expect_err("init_global error must fail the scan");
         assert!(error.message.contains("max threads unavailable"), "{error}");
     }
     for counter in &counters {
@@ -735,7 +769,7 @@ fn test_table_function_max_threads_error() -> Result<()> {
 
 const CLAIM_BATCH_ROWS: usize = 1_000;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct BatchedRange {
     claimed: Arc<AtomicUsize>,
     exec_calls: Arc<AtomicUsize>,
@@ -743,8 +777,6 @@ struct BatchedRange {
 
 impl TableFunctionCallbacks for BatchedRange {
     type BindData = (usize, Option<usize>);
-    type GlobalState = AtomicUsize;
-    type LocalState = Option<std::ops::Range<usize>>;
 
     fn bind(
         &self,
@@ -759,35 +791,31 @@ impl TableFunctionCallbacks for BatchedRange {
         bind_handle.add_result_column("i", &i64::logical_type(context)?)?;
         Ok((argument(0)?.unwrap(), argument(1)?))
     }
+}
 
-    fn init_global_state(
-        &self,
-        _context: &Context,
-        _bind_data: &Self::BindData,
-        _column_data: InitColumnData<'_>,
-    ) -> Result<Option<Self::GlobalState>> {
-        Ok(Some(AtomicUsize::new(0)))
+impl DataSourceInitGlobalCallbacks for BatchedRange {
+    fn init_global(&self, _: &Context, _: &Self::BindData, info: InitGlobalInfo<'_>) -> Result<AtomicUsize> {
+        info.set_max_threads(NonZeroUsize::new(4).unwrap())?;
+        Ok(AtomicUsize::new(0))
     }
+}
 
-    fn max_threads(
+impl DataSourceInitLocalCallbacks for BatchedRange {
+    fn init_local(
         &self,
-        _context: &Context,
-        _bind_data: &Self::BindData,
-        _global_state: Option<&Self::GlobalState>,
-        _column_data: InitColumnData<'_>,
-    ) -> Result<Option<NonZeroUsize>> {
-        Ok(NonZeroUsize::new(4))
+        _: &Context,
+        _: &Self::BindData,
+        _: Option<&AtomicUsize>,
+        _: InitLocalInfo<'_>,
+    ) -> Result<Self::LocalState> {
+        Ok(None)
     }
+}
 
-    fn init_local_state(
-        &self,
-        _context: &Context,
-        _bind_data: &Self::BindData,
-        _global_state: Option<&Self::GlobalState>,
-        _column_data: InitColumnData<'_>,
-    ) -> Result<Option<Self::LocalState>> {
-        Ok(Some(None))
-    }
+impl DataSourceCallbacks for BatchedRange {
+    type BindData = (usize, Option<usize>);
+    type GlobalState = AtomicUsize;
+    type LocalState = Option<std::ops::Range<usize>>;
 
     fn exec(
         &self,
@@ -796,7 +824,7 @@ impl TableFunctionCallbacks for BatchedRange {
         local_state: Option<&mut Self::LocalState>,
         _global_state: Option<&Self::GlobalState>,
         output: &mut DataChunk<'_>,
-        _column_info: ExecColumnInfo<'_>,
+        _exec_info: ExecInfo<'_>,
     ) -> Result<()> {
         self.exec_calls.fetch_add(1, Ordering::SeqCst);
         // An empty output chunk signals that the next batch can be claimed.
@@ -814,7 +842,7 @@ impl TableFunctionCallbacks for BatchedRange {
     }
 }
 
-impl TableClaimBatchCallbacks for BatchedRange {
+impl DataSourceClaimBatchCallbacks for BatchedRange {
     fn claim_batch(
         &self,
         _context: &Context,
@@ -850,9 +878,12 @@ fn test_table_function_claim_batch() -> Result<()> {
         SignatureBuilder::new()
             .param(FunctionParameter::new::<i32>("rows"))
             .param(FunctionParameter::new::<i32>("fail_at")),
-        reader,
+        reader.clone(),
+        DataSourceBuilder::new(reader)
+            .with_init_global()
+            .with_init_local()
+            .with_claim_batch(),
     )
-    .with_claim_batch()
     .register(&conn)?;
 
     let mut result = conn.query("SELECT i FROM batched_range(10500, NULL)", Parameters::None)?;
@@ -888,32 +919,28 @@ fn test_table_function_claim_batch() -> Result<()> {
 fn test_table_function_list_output_child_starts_empty() -> Result<()> {
     use crate::types::List;
 
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     struct Pairs(Arc<Mutex<Vec<(usize, usize)>>>);
 
     impl TableFunctionCallbacks for Pairs {
         type BindData = ();
-        type GlobalState = AtomicUsize;
-        type LocalState = ();
 
         fn bind(&self, context: &Context, _: BindArguments<'_>, bind_handle: BindFunctionHandle<'_>) -> Result<()> {
             bind_handle.add_result_column("l", &List::<i32>::logical_type(context)?)?;
             Ok(())
         }
+    }
 
-        fn init_global_state(&self, _: &Context, _: &(), _: InitColumnData<'_>) -> Result<Option<AtomicUsize>> {
-            Ok(Some(AtomicUsize::new(0)))
+    impl DataSourceInitGlobalCallbacks for Pairs {
+        fn init_global(&self, _: &Context, _: &(), _: InitGlobalInfo<'_>) -> Result<AtomicUsize> {
+            Ok(AtomicUsize::new(0))
         }
+    }
 
-        fn max_threads(
-            &self,
-            _: &Context,
-            _: &(),
-            _: Option<&AtomicUsize>,
-            _: InitColumnData<'_>,
-        ) -> Result<Option<NonZeroUsize>> {
-            Ok(NonZeroUsize::new(1))
-        }
+    impl DataSourceCallbacks for Pairs {
+        type BindData = ();
+        type GlobalState = AtomicUsize;
+        type LocalState = ();
 
         fn exec(
             &self,
@@ -922,7 +949,7 @@ fn test_table_function_list_output_child_starts_empty() -> Result<()> {
             _: Option<&mut ()>,
             global_state: Option<&AtomicUsize>,
             output: &mut DataChunk<'_>,
-            _: ExecColumnInfo<'_>,
+            _: ExecInfo<'_>,
         ) -> Result<()> {
             let call = global_state.unwrap().fetch_add(1, Ordering::SeqCst);
             let mut vector = output.get_vector_at_mut::<List<i32>>(0)?;
@@ -944,7 +971,13 @@ fn test_table_function_list_output_child_starts_empty() -> Result<()> {
     let conn = env.open(StorageLocation::InMemory)?.connect()?;
     let pairs = Pairs::default();
     let entries = pairs.0.clone();
-    TableFunctionBuilder::new("pairs", SignatureBuilder::new(), pairs).register(&conn)?;
+    TableFunctionBuilder::new(
+        "pairs",
+        SignatureBuilder::new(),
+        pairs.clone(),
+        DataSourceBuilder::new(pairs).with_init_global(),
+    )
+    .register(&conn)?;
     let mut result = conn.query("SELECT sum(list_sum(l))::BIGINT FROM pairs()", Parameters::None)?;
     let chunk = result.next_chunk()?.unwrap();
     let expected = 2 * (0..3 * 2048_i64).sum::<i64>();
@@ -960,8 +993,6 @@ fn test_table_function_bind_data_chunk_and_swapped_output() -> Result<()> {
 
     impl TableFunctionCallbacks for CachedRows {
         type BindData = Mutex<DataChunk<'static>>;
-        type GlobalState = AtomicBool;
-        type LocalState = ();
 
         fn bind(
             &self,
@@ -978,25 +1009,18 @@ fn test_table_function_bind_data_chunk_and_swapped_output() -> Result<()> {
             }
             Ok(Mutex::new(rows))
         }
+    }
 
-        fn init_global_state(
-            &self,
-            _: &Context,
-            _: &Self::BindData,
-            _: InitColumnData<'_>,
-        ) -> Result<Option<AtomicBool>> {
-            Ok(Some(AtomicBool::new(false)))
+    impl DataSourceInitGlobalCallbacks for CachedRows {
+        fn init_global(&self, _: &Context, _: &Self::BindData, _: InitGlobalInfo<'_>) -> Result<AtomicBool> {
+            Ok(AtomicBool::new(false))
         }
+    }
 
-        fn max_threads(
-            &self,
-            _: &Context,
-            _: &Self::BindData,
-            _: Option<&AtomicBool>,
-            _: InitColumnData<'_>,
-        ) -> Result<Option<NonZeroUsize>> {
-            Ok(NonZeroUsize::new(1))
-        }
+    impl DataSourceCallbacks for CachedRows {
+        type BindData = Mutex<DataChunk<'static>>;
+        type GlobalState = AtomicBool;
+        type LocalState = ();
 
         fn exec(
             &self,
@@ -1005,7 +1029,7 @@ fn test_table_function_bind_data_chunk_and_swapped_output() -> Result<()> {
             _: Option<&mut ()>,
             global_state: Option<&AtomicBool>,
             output: &mut DataChunk<'_>,
-            _: ExecColumnInfo<'_>,
+            _: ExecInfo<'_>,
         ) -> Result<()> {
             if global_state.unwrap().swap(true, Ordering::SeqCst) {
                 return Ok(());
@@ -1028,7 +1052,13 @@ fn test_table_function_bind_data_chunk_and_swapped_output() -> Result<()> {
 
     let env = Environment::new()?;
     let conn = env.open(StorageLocation::InMemory)?.connect()?;
-    TableFunctionBuilder::new("cached_rows", SignatureBuilder::new(), CachedRows).register(&conn)?;
+    TableFunctionBuilder::new(
+        "cached_rows",
+        SignatureBuilder::new(),
+        CachedRows,
+        DataSourceBuilder::new(CachedRows).with_init_global(),
+    )
+    .register(&conn)?;
     let mut result = conn.query(
         "SELECT list(v ORDER BY v)::VARCHAR FROM cached_rows()",
         Parameters::None,
@@ -1046,10 +1076,10 @@ fn test_table_function_stats_callback() -> Result<()> {
         seen_columns: Arc<Mutex<Vec<usize>>>,
     }
 
+    struct NullRows;
+
     impl TableFunctionCallbacks for NullScan {
         type BindData = i32;
-        type GlobalState = AtomicBool;
-        type LocalState = ();
 
         fn bind(&self, context: &Context, _: BindArguments<'_>, bind_handle: BindFunctionHandle<'_>) -> Result<i32> {
             let logical_type = i32::logical_type(context)?;
@@ -1057,10 +1087,18 @@ fn test_table_function_stats_callback() -> Result<()> {
             bind_handle.add_result_column("maybe_null", &logical_type)?;
             Ok(7)
         }
+    }
 
-        fn init_global_state(&self, _: &Context, _: &i32, _: InitColumnData<'_>) -> Result<Option<AtomicBool>> {
-            Ok(Some(AtomicBool::new(false)))
+    impl DataSourceInitGlobalCallbacks for NullRows {
+        fn init_global(&self, _: &Context, _: &i32, _: InitGlobalInfo<'_>) -> Result<AtomicBool> {
+            Ok(AtomicBool::new(false))
         }
+    }
+
+    impl DataSourceCallbacks for NullRows {
+        type BindData = i32;
+        type GlobalState = AtomicBool;
+        type LocalState = ();
 
         fn exec(
             &self,
@@ -1069,7 +1107,7 @@ fn test_table_function_stats_callback() -> Result<()> {
             _: Option<&mut ()>,
             global_state: Option<&AtomicBool>,
             output: &mut DataChunk<'_>,
-            columns: ExecColumnInfo<'_>,
+            columns: ExecInfo<'_>,
         ) -> Result<()> {
             let rows = if global_state.unwrap().swap(true, Ordering::SeqCst) {
                 0
@@ -1113,6 +1151,7 @@ fn test_table_function_stats_callback() -> Result<()> {
         NullScan {
             seen_columns: seen_columns.clone(),
         },
+        DataSourceBuilder::new(NullRows).with_init_global(),
     )
     .with_stats()
     .register(&conn)?;
@@ -1152,14 +1191,14 @@ fn test_table_function_metrics_callback() -> Result<()> {
         bytes: AtomicU64,
     }
 
+    struct MetricFunction;
+
     struct MetricScan {
         reports: Arc<AtomicUsize>,
     }
 
-    impl TableFunctionCallbacks for MetricScan {
+    impl TableFunctionCallbacks for MetricFunction {
         type BindData = usize;
-        type GlobalState = ScanCounters;
-        type LocalState = ();
 
         fn bind(
             &self,
@@ -1170,20 +1209,19 @@ fn test_table_function_metrics_callback() -> Result<()> {
             bind_handle.add_result_column("i", &i64::logical_type(context)?)?;
             Ok(arguments.arg(0)?.resolved_value::<i32>()?.flatten().unwrap() as usize)
         }
+    }
 
-        fn init_global_state(&self, _: &Context, _: &usize, _: InitColumnData<'_>) -> Result<Option<ScanCounters>> {
-            Ok(Some(ScanCounters::default()))
+    impl DataSourceInitGlobalCallbacks for MetricScan {
+        fn init_global(&self, _: &Context, _: &usize, info: InitGlobalInfo<'_>) -> Result<ScanCounters> {
+            info.set_max_threads(NonZeroUsize::new(4).unwrap())?;
+            Ok(ScanCounters::default())
         }
+    }
 
-        fn max_threads(
-            &self,
-            _: &Context,
-            _: &usize,
-            _: Option<&ScanCounters>,
-            _: InitColumnData<'_>,
-        ) -> Result<Option<NonZeroUsize>> {
-            Ok(NonZeroUsize::new(4))
-        }
+    impl DataSourceCallbacks for MetricScan {
+        type BindData = usize;
+        type GlobalState = ScanCounters;
+        type LocalState = ();
 
         fn exec(
             &self,
@@ -1192,7 +1230,7 @@ fn test_table_function_metrics_callback() -> Result<()> {
             _: Option<&mut ()>,
             global_state: Option<&ScanCounters>,
             output: &mut DataChunk<'_>,
-            _: ExecColumnInfo<'_>,
+            _: ExecInfo<'_>,
         ) -> Result<()> {
             let counters = global_state.unwrap();
             let start = counters.next_row.fetch_add(ROW_GROUP_SIZE, Ordering::SeqCst);
@@ -1213,13 +1251,13 @@ fn test_table_function_metrics_callback() -> Result<()> {
         }
     }
 
-    impl TableMetricsCallbacks for MetricScan {
+    impl DataSourceMetricsCallbacks for MetricScan {
         fn metrics(
             &self,
             _: &Context,
             rows: &usize,
             global_state: Option<&ScanCounters>,
-            metrics: MetricsData<'_>,
+            metrics: MetricsInfo<'_>,
         ) -> Result<()> {
             self.reports.fetch_add(1, Ordering::SeqCst);
             let Some(counters) = global_state else {
@@ -1255,11 +1293,13 @@ fn test_table_function_metrics_callback() -> Result<()> {
     TableFunctionBuilder::new(
         "metric_scan",
         SignatureBuilder::new().param(FunctionParameter::new::<i32>("rows")),
-        MetricScan {
+        MetricFunction,
+        DataSourceBuilder::new(MetricScan {
             reports: reports.clone(),
-        },
+        })
+        .with_init_global()
+        .with_metrics(),
     )
-    .with_metrics()
     .register(&conn)?;
 
     let metrics = [

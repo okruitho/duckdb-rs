@@ -192,10 +192,11 @@ mod tests {
         bind_arguments::BindArguments,
         connection::Context,
         data_chunk::DataChunk,
+        data_source::{DataSourceBuilder, DataSourceCallbacks, ExecInfo},
         environment::{Environment, StorageLocation},
         expression::ExpressionType,
         signature::SignatureBuilder,
-        table_function::{ExecColumnInfo, TableFunctionBuilder, TableFunctionCallbacks},
+        table_function::{TableFunctionBuilder, TableFunctionCallbacks},
     };
 
     #[test]
@@ -210,8 +211,6 @@ mod tests {
 
     impl TableFunctionCallbacks for TableFunctionTest {
         type BindData = ();
-        type GlobalState = ();
-        type LocalState = ();
 
         fn bind(
             &self,
@@ -225,6 +224,12 @@ mod tests {
 
             Ok(())
         }
+    }
+
+    impl DataSourceCallbacks for TableFunctionTest {
+        type BindData = ();
+        type GlobalState = ();
+        type LocalState = ();
 
         fn exec(
             &self,
@@ -233,7 +238,7 @@ mod tests {
             _local_state: Option<&mut Self::LocalState>,
             _global_state: Option<&Self::GlobalState>,
             output: &mut DataChunk<'_>,
-            _column_info: ExecColumnInfo<'_>,
+            _exec_info: ExecInfo<'_>,
         ) -> crate::Result<()> {
             let mut vec = output.get_vector_at_mut::<i32>(0)?;
 
@@ -292,9 +297,14 @@ mod tests {
 
         let signature = SignatureBuilder::new();
 
-        TableFunctionBuilder::new("test_function", signature, TableFunctionTest {})
-            .with_filter_pushdown()
-            .register(&conn)?;
+        TableFunctionBuilder::new(
+            "test_function",
+            signature,
+            TableFunctionTest,
+            DataSourceBuilder::new(TableFunctionTest),
+        )
+        .with_filter_pushdown()
+        .register(&conn)?;
 
         use crate::Parameters;
 

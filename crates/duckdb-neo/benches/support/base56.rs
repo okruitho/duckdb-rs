@@ -23,6 +23,10 @@ use duckdb_neo::{
         CopyFromBindInfo, CopyFromFunctionCallbacks, CopyFunctionBuilder, CopyToBindInfo, CopyToFunctionCallbacks,
     },
     data_chunk::DataChunk,
+    data_source::{
+        DataSourceBuilder, DataSourceCallbacks, DataSourceInitGlobalCallbacks, DataSourceInitLocalCallbacks, ExecInfo,
+        InitGlobalInfo, InitLocalInfo,
+    },
     file::{File, FileBuilder, FileSystem},
     logical_type::{LogicalType, LogicalTypeID},
     types::UncheckedString,
@@ -121,7 +125,10 @@ fn read_digits(digits: &[u8], bytes: usize) -> Result<u32> {
 pub fn register(conn: &Connection) -> Result<()> {
     CopyFunctionBuilder::new("base56", Base56)
         .with_fallback_extension("b56")
-        .register_to_and_from(conn)
+        .register_to_and_from(
+            conn,
+            DataSourceBuilder::new(Base56).with_init_global().with_init_local(),
+        )
 }
 
 /// Column types the format stores.
@@ -301,8 +308,6 @@ pub struct Base56Batch {
 
 impl CopyFromFunctionCallbacks for Base56 {
     type BindData = (String, Vec<Column>);
-    type LocalState = Base56Batch;
-    type GlobalState = Base56Reader;
 
     fn bind(&self, _context: &Context, file_path: &str, bind_info: &CopyFromBindInfo) -> Result<Self::BindData> {
         let columns = (0..bind_info.column_count()?)
@@ -310,12 +315,15 @@ impl CopyFromFunctionCallbacks for Base56 {
             .collect::<Result<_>>()?;
         Ok((file_path.to_owned(), columns))
     }
+}
 
-    fn init_global_state(
+impl DataSourceInitGlobalCallbacks for Base56 {
+    fn init_global(
         &self,
         context: &Context,
         (file_path, columns): &Self::BindData,
-    ) -> Result<Option<Self::GlobalState>> {
+        _info: InitGlobalInfo<'_>,
+    ) -> Result<Self::GlobalState> {
         let fs = FileSystem::new(context)?;
         let file = FileBuilder::new(&fs, file_path)?.read().open()?;
         let mut data = vec![0; file.size()? as usize];
@@ -334,17 +342,26 @@ impl CopyFromFunctionCallbacks for Base56 {
             next_row: AtomicUsize::new(expected.len()),
             data,
         };
-        Ok(Some(reader))
+        Ok(reader)
     }
+}
 
-    fn init_local_state(
+impl DataSourceInitLocalCallbacks for Base56 {
+    fn init_local(
         &self,
         _context: &Context,
         _bind_data: &Self::BindData,
         _reader: Option<&Self::GlobalState>,
-    ) -> Result<Option<Self::LocalState>> {
-        Ok(Some(Base56Batch::default()))
+        _info: InitLocalInfo<'_>,
+    ) -> Result<Self::LocalState> {
+        Ok(Base56Batch::default())
     }
+}
+
+impl DataSourceCallbacks for Base56 {
+    type BindData = (String, Vec<Column>);
+    type GlobalState = Base56Reader;
+    type LocalState = Base56Batch;
 
     fn exec(
         &self,
@@ -353,9 +370,10 @@ impl CopyFromFunctionCallbacks for Base56 {
         batch: Option<&mut Self::LocalState>,
         reader: Option<&Self::GlobalState>,
         output: &mut DataChunk<'_>,
+        _exec_info: ExecInfo<'_>,
     ) -> Result<()> {
-        let reader = reader.expect("init_global_state sets the reader");
-        let batch = batch.expect("init_local_state sets the batch");
+        let reader = reader.expect("init_global sets the reader");
+        let batch = batch.expect("init_local sets the batch");
         let rows = claim_rows(reader, output.capacity()?, columns.len(), &mut batch.fields)?;
 
         for (index, column) in columns.iter().enumerate() {

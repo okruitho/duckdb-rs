@@ -3,10 +3,9 @@
 //! Implement [`CopyToFunctionCallbacks`] to inspect input columns, initialize the
 //! destination, prepare batch data, flush it alongside the retained input
 //! [`ColumnDataCollection`], and finalize the output. Implement
-//! [`CopyFromFunctionCallbacks`] to bind the file path and target columns,
-//! optionally set up shared and worker-local read state, and produce output
-//! chunks. A type may implement either trait, or both to support the format's
-//! name on both sides of `COPY`. Register with [`CopyFunctionBuilder`]; opt into
+//! [`CopyFromFunctionCallbacks`] to bind the file path and target columns, and
+//! read the rows with a [`DataSourceBuilder`]. A type may implement either
+//! trait, or both to support the format's name on both sides of `COPY`. Register with [`CopyFunctionBuilder`]; opt into
 //! reporting `RETURN_STATS` statistics with [`CopyToStatisticsCallbacks`].
 
 use std::{any::Any, collections::HashMap, marker::PhantomData, num::NonZeroUsize};
@@ -16,8 +15,8 @@ use crate::{
     builder_helpers::{OpaqueHandle, callback_trampoline, get_callback_data, into_opaque, register_callback},
     check_api_call,
     column_data_collection::ColumnDataCollection,
-    connection::Context,
-    data_chunk::DataChunk,
+    connection::{Context, HasFactory},
+    data_source::{DataSourceBuilder, DataSourceCallbacks},
     ffi,
     handles::{CopyFunctionBuilderHandle, CopyFunctionBuilderLink},
     logical_type::LogicalType,
@@ -217,7 +216,6 @@ fn finalize_to_callback<T: CopyToFunctionCallbacks>(
 pub struct CopyFunctionBuilder<T> {
     user_data: OpaqueHandle<T>,
     name: String,
-    progress: bool,
     fallback_file_extension: Option<String>,
     statistics_callback: ffi::duckdb_v2_copy_to_statistics_callback_fn,
 }
@@ -228,7 +226,6 @@ impl<T> CopyFunctionBuilder<T> {
         Self {
             name: name.into(),
             user_data: OpaqueHandle::new(implementation),
-            progress: false,
             fallback_file_extension: None,
             statistics_callback: None,
         }
@@ -355,15 +352,16 @@ impl<T: CopyToFunctionCallbacks> CopyFunctionBuilder<T> {
 }
 
 impl<T: CopyFromFunctionCallbacks> CopyFunctionBuilder<T> {
-    /// Report `COPY FROM` progress through [`CopyFromFunctionCallbacks::progress`].
-    ///
-    /// Without this DuckDB treats the read's progress as unknown.
-    pub fn with_progress(mut self) -> Self {
-        self.progress = true;
-        self
-    }
-
-    fn set_from_callbacks(&self, handle: &CopyFunctionBuilderHandle) -> Result<()> {
+    fn set_from_callbacks<S, C>(
+        &self,
+        handle: &CopyFunctionBuilderHandle,
+        link: &C,
+        source: &DataSourceBuilder<S>,
+    ) -> Result<()>
+    where
+        S: DataSourceCallbacks<BindData = T::BindData>,
+        C: HasFactory,
+    {
         register_callback! {
             T = CopyFromFunctionCallbacks,
             cb = ffi::duckdb_v2_copy_from_set_bind_callback,
@@ -372,67 +370,40 @@ impl<T: CopyFromFunctionCallbacks> CopyFunctionBuilder<T> {
             exec = bind_from_callback,
         }?;
 
-        register_callback! {
-            T = CopyFromFunctionCallbacks,
-            cb = ffi::duckdb_v2_copy_from_set_init_global_callback,
-            handle = handle.raw(),
-            args = (info: ffi::duckdb_v2_copy_from_init_global_info_handle),
-            exec = init_global_from_callback,
-        }?;
-
-        register_callback! {
-            T = CopyFromFunctionCallbacks,
-            cb = ffi::duckdb_v2_copy_from_set_init_local_callback,
-            handle = handle.raw(),
-            args = (info: ffi::duckdb_v2_copy_from_init_local_info_handle),
-            exec = init_local_from_callback,
-        }?;
-
-        register_callback! {
-            T = CopyFromFunctionCallbacks,
-            cb = ffi::duckdb_v2_copy_from_set_exec_callback,
-            handle = handle.raw(),
-            args = (info: ffi::duckdb_v2_copy_from_exec_info_handle),
-            exec = exec_from_callback,
-        }?;
-
-        // Only registered through `with_progress`: once a callback is set,
-        // DuckDB reports 0% instead of unknown progress when it sets no value.
-        if self.progress {
-            register_callback! {
-                T = CopyFromFunctionCallbacks,
-                cb = ffi::duckdb_v2_copy_from_set_progress_callback,
-                handle = handle.raw(),
-                args = (info: ffi::duckdb_v2_copy_from_progress_info_handle),
-                exec = progress_from_callback,
-            }?;
-        }
-
-        Ok(())
+        let data_source = source.build(link)?;
+        check_api_call!(
+            ffi::duckdb_v2_copy_from_set_data_source,
+            handle.raw(),
+            data_source.raw()
+        )
     }
 
-    fn build_from(&self, handle: &CopyFunctionBuilderHandle) -> Result<()> {
-        self.build_common(handle)?;
-        self.set_from_callbacks(handle)
-    }
-
-    /// Register the `COPY FROM` side through a connection, consuming the builder.
+    /// Register the `COPY FROM` side, reading with `source`, through a connection, consuming the builder.
     #[allow(private_bounds)]
-    pub fn register_from<C: CopyFunctionBuilderLink>(self, link: &C) -> Result<()> {
+    pub fn register_from<C, S>(self, link: &C, source: DataSourceBuilder<S>) -> Result<()>
+    where
+        C: CopyFunctionBuilderLink + HasFactory,
+        S: DataSourceCallbacks<BindData = T::BindData>,
+    {
         let handle = link.create_copy_function_handle()?;
-        self.build_from(&handle)?;
+        self.build_common(&handle)?;
+        self.set_from_callbacks(&handle, link, &source)?;
 
         link.register_copy_function_handle(handle)
     }
 }
 
 impl<T: CopyToFunctionCallbacks + CopyFromFunctionCallbacks> CopyFunctionBuilder<T> {
-    /// Register both `COPY TO` and `COPY FROM` through a connection, consuming the builder.
+    /// Register both `COPY TO` and `COPY FROM`, reading with `source`, through a connection, consuming the builder.
     #[allow(private_bounds)]
-    pub fn register_to_and_from<C: CopyFunctionBuilderLink>(self, link: &C) -> Result<()> {
+    pub fn register_to_and_from<C, S>(self, link: &C, source: DataSourceBuilder<S>) -> Result<()>
+    where
+        C: CopyFunctionBuilderLink + HasFactory,
+        S: DataSourceCallbacks<BindData = <T as CopyFromFunctionCallbacks>::BindData>,
+    {
         let handle = link.create_copy_function_handle()?;
         self.build(&handle)?;
-        self.set_from_callbacks(&handle)?;
+        self.set_from_callbacks(&handle, link, &source)?;
 
         link.register_copy_function_handle(handle)
     }
@@ -569,113 +540,6 @@ fn bind_from_callback<T: CopyFromFunctionCallbacks>(
     Ok(())
 }
 
-fn init_global_from_callback<T: CopyFromFunctionCallbacks>(
-    context: &Context,
-    info: ffi::duckdb_v2_copy_from_init_global_info_handle,
-) -> Result<()> {
-    let user_data = get_callback_data!(&T, ffi::duckdb_v2_copy_from_init_global_get_user_data, info)?;
-    let bind_data = get_callback_data!(&T::BindData, ffi::duckdb_v2_copy_from_init_global_get_bind_data, info)?;
-
-    let global_state = T::init_global_state(user_data, context, bind_data)?;
-    let max_threads = T::max_threads(user_data, context, bind_data, global_state.as_ref())?;
-
-    if let Some(global_state) = global_state {
-        check_api_call!(
-            ffi::duckdb_v2_copy_from_init_global_set_global_state,
-            info,
-            &mut into_opaque(global_state)
-        )?;
-    }
-
-    if let Some(max_threads) = max_threads {
-        check_api_call!(
-            ffi::duckdb_v2_copy_from_init_global_set_max_threads,
-            info,
-            max_threads.get() as u64
-        )?;
-    }
-
-    Ok(())
-}
-
-fn init_local_from_callback<T: CopyFromFunctionCallbacks>(
-    context: &Context,
-    info: ffi::duckdb_v2_copy_from_init_local_info_handle,
-) -> Result<()> {
-    let user_data = get_callback_data!(&T, ffi::duckdb_v2_copy_from_init_local_get_user_data, info)?;
-    let bind_data = get_callback_data!(&T::BindData, ffi::duckdb_v2_copy_from_init_local_get_bind_data, info)?;
-    let global_state = get_callback_data!(
-        Option<&T::GlobalState>,
-        ffi::duckdb_v2_copy_from_init_local_get_global_state,
-        info
-    )?;
-
-    let local_state = T::init_local_state(user_data, context, bind_data, global_state)?;
-
-    if let Some(local_state) = local_state {
-        check_api_call!(
-            ffi::duckdb_v2_copy_from_init_local_set_local_state,
-            info,
-            &mut into_opaque(local_state)
-        )?;
-    }
-
-    Ok(())
-}
-
-fn exec_from_callback<T: CopyFromFunctionCallbacks>(
-    context: &Context,
-    info: ffi::duckdb_v2_copy_from_exec_info_handle,
-) -> Result<()> {
-    let user_data = get_callback_data!(&T, ffi::duckdb_v2_copy_from_exec_get_user_data, info)?;
-    let bind_data = get_callback_data!(&T::BindData, ffi::duckdb_v2_copy_from_exec_get_bind_data, info)?;
-    let global_state = get_callback_data!(
-        Option<&T::GlobalState>,
-        ffi::duckdb_v2_copy_from_exec_get_global_state,
-        info
-    )?;
-    let local_state = get_callback_data!(
-        Option<&mut T::LocalState>,
-        ffi::duckdb_v2_copy_from_exec_get_local_state,
-        info
-    )?;
-
-    let mut output_chunk = DataChunk::borrowed(
-        check_api_call!(ffi::duckdb_v2_copy_from_exec_get_output_chunk, info, RET)?,
-        true,
-    )?;
-
-    T::exec(
-        user_data,
-        context,
-        bind_data,
-        local_state,
-        global_state,
-        &mut output_chunk,
-    )?;
-
-    Ok(())
-}
-
-fn progress_from_callback<T: CopyFromFunctionCallbacks>(
-    context: &Context,
-    info: ffi::duckdb_v2_copy_from_progress_info_handle,
-) -> Result<()> {
-    let user_data = get_callback_data!(&T, ffi::duckdb_v2_copy_from_progress_get_user_data, info)?;
-    let bind_data = get_callback_data!(&T::BindData, ffi::duckdb_v2_copy_from_progress_get_bind_data, info)?;
-    let global_state = get_callback_data!(
-        Option<&T::GlobalState>,
-        ffi::duckdb_v2_copy_from_progress_get_global_state,
-        info
-    )?;
-
-    if let Some(progress) = T::progress(user_data, context, bind_data, global_state)? {
-        check_api_call!(ffi::duckdb_v2_copy_from_progress_set_progress, info, progress)?;
-    }
-
-    Ok(())
-}
-
 /// Statistics of one written file, returned by `COPY ... TO` with `RETURN_STATS`.
 ///
 /// DuckDB reports `0` for a value left as `None`.
@@ -690,7 +554,7 @@ pub struct CopyToStatistics {
 /// The target columns, file path, and options supplied to a `COPY ... FROM`
 /// format during binding.
 ///
-/// Column order and types are fixed by the target table: the exec callback's
+/// Column order and types are fixed by the target table: the data source's
 /// output chunk must carry them, in this order.
 #[derive(Debug)]
 pub struct CopyFromBindInfo {
@@ -766,11 +630,11 @@ pub struct CopyFromCardinality {
     pub is_exact: bool,
 }
 
-/// Callback lifecycle for a user-defined `COPY FROM` format.
+/// Binds a user-defined `COPY FROM` format.
 ///
-/// DuckDB binds the file path, target columns and options, optionally
-/// initializes shared and worker-local read state, then repeatedly invokes
-/// the exec callback to produce rows until it signals an empty batch.
+/// DuckDB binds the file path, target columns and options, then scans with the
+/// [`DataSourceBuilder`] passed at registration, whose callbacks read the bind
+/// data created here.
 ///
 /// A type may also implement [`CopyToFunctionCallbacks`] to support `COPY
 /// ... TO` under the same format name; register both sides at once with
@@ -778,67 +642,12 @@ pub struct CopyFromCardinality {
 pub trait CopyFromFunctionCallbacks: Send + Sync + 'static {
     /// Data resolved while binding the file path, columns, and options.
     type BindData: Any + Send + Sync;
-    /// Mutable state local to one execution worker.
-    type LocalState: Any + Send + 'static;
-    /// State shared by all workers reading one bound statement.
-    type GlobalState: Any + Send + Sync;
 
     /// **Bind:** inspect the file path, target columns, and options; create shared bind data.
     fn bind(&self, context: &Context, file_path: &str, bind_info: &CopyFromBindInfo) -> Result<Self::BindData>;
 
     /// **Cardinality:** optionally report the estimated or exact row count after binding.
     fn cardinality(&self, _context: &Context, _bind_data: &Self::BindData) -> Result<Option<CopyFromCardinality>> {
-        Ok(None)
-    }
-
-    /// **Execute:** produce one batch of rows in the output chunk.
-    ///
-    /// Producing an empty batch signals the end of the read.
-    fn exec(
-        &self,
-        context: &Context,
-        bind_data: &Self::BindData,
-        local_state: Option<&mut Self::LocalState>,
-        global_state: Option<&Self::GlobalState>,
-        output: &mut DataChunk<'_>,
-    ) -> Result<()>;
-
-    /// **Initialize global:** create shared read state.
-    fn init_global_state(&self, _context: &Context, _bind_data: &Self::BindData) -> Result<Option<Self::GlobalState>> {
-        Ok(None)
-    }
-
-    /// **Max threads:** maximum parallel workers, called after `init_global_state`.
-    /// `None` keeps DuckDB's default of 1.
-    fn max_threads(
-        &self,
-        _context: &Context,
-        _bind_data: &Self::BindData,
-        _global_state: Option<&Self::GlobalState>,
-    ) -> Result<Option<NonZeroUsize>> {
-        Ok(None)
-    }
-
-    /// **Initialize local:** create state for one execution worker.
-    fn init_local_state(
-        &self,
-        _context: &Context,
-        _bind_data: &Self::BindData,
-        _global_state: Option<&Self::GlobalState>,
-    ) -> Result<Option<Self::LocalState>> {
-        Ok(None)
-    }
-
-    /// **Progress:** report execution progress from `0.0` to `1.0`.
-    ///
-    /// Only called when the format is registered with
-    /// [`CopyFunctionBuilder::with_progress`]. Returning `None` reports `0.0`.
-    fn progress(
-        &self,
-        _context: &Context,
-        _bind_data: &Self::BindData,
-        _global_state: Option<&Self::GlobalState>,
-    ) -> Result<Option<f64>> {
         Ok(None)
     }
 }
