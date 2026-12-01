@@ -841,7 +841,7 @@ fn test_stats_narrow_the_output_columns() -> Result<()> {
     }
 
     impl TableStatsCallbacks for NeverNull {
-        fn stats(&self, _: &Context, _: &(), stats: &Stats<'_>, column_index: usize) -> Result<()> {
+        fn stats(&self, _: &Context, _: &(), stats: &mut Stats<'_>, column_index: usize) -> Result<()> {
             assert_eq!(column_index, 0);
             self.stats_calls.fetch_add(1, Ordering::SeqCst);
             stats.set_can_have_null(false)

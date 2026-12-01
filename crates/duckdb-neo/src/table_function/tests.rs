@@ -1132,7 +1132,7 @@ fn test_table_function_stats_callback() -> Result<()> {
             &self,
             _: &Context,
             bind_data: &i32,
-            stats: &crate::stats::Stats<'_>,
+            stats: &mut crate::stats::Stats<'_>,
             column_index: usize,
         ) -> Result<()> {
             assert_eq!(*bind_data, 7);
@@ -1638,5 +1638,95 @@ fn test_column_index_from_raw() -> Result<()> {
     assert_eq!(virtual_column, ColumnIndex::Virtual(TableVirtualColumn::FileRowNumber));
     assert_eq!(virtual_column.declared(), None);
     assert!(ColumnIndex::from_raw((1 << 63) + 1).is_err());
+    Ok(())
+}
+
+/// Checks each offered filter against BIGINT statistics `(min, max, has_null)`, recording the outcomes.
+struct StatsCheckFunction {
+    ranges: Vec<(i64, i64, bool)>,
+    outcomes: Arc<Mutex<Vec<crate::expression::FilterPropagateResult>>>,
+}
+
+impl TableFunctionCallbacks for StatsCheckFunction {
+    type BindData = PlanBindData;
+
+    fn bind(
+        &self,
+        context: &Context,
+        arguments: BindArguments<'_>,
+        bind_handle: BindFunctionHandle<'_>,
+    ) -> Result<Self::BindData> {
+        PlanFunction { fail_to_string: false }.bind(context, arguments, bind_handle)
+    }
+}
+
+impl TableFilterPushdownCallbacks for StatsCheckFunction {
+    fn pushdown_filter(
+        &self,
+        context: &Context,
+        _bind_data: &Self::BindData,
+        pushdown_data: PushdownData<'_>,
+    ) -> Result<()> {
+        let filter = pushdown_data.filter(0)?;
+        let mut outcomes = self.outcomes.lock().unwrap();
+        for &(min, max, has_null) in &self.ranges {
+            let mut stats = crate::stats::Stats::new(context, &i64::logical_type(context)?)?;
+            let bounds = crate::connection::FFILink::create_value(
+                context,
+                crate::value::ValueInput::Struct {
+                    names: &["min", "max", "has_null"],
+                    children: &[min.value(context)?, max.value(context)?, has_null.value(context)?],
+                },
+            )?;
+            stats.set_value(&bounds)?;
+            outcomes.push(filter.stats(context, &stats)?);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn test_filter_checked_against_stats() -> Result<()> {
+    use crate::expression::FilterPropagateResult::*;
+
+    let env = Environment::new()?;
+    let conn = env.open(StorageLocation::InMemory)?.connect()?;
+    let outcomes = Arc::new(Mutex::new(Vec::new()));
+    let (scan, _columns) = plan_scan();
+    TableFunctionBuilder::new(
+        "stats_checked",
+        SignatureBuilder::new(),
+        StatsCheckFunction {
+            ranges: vec![
+                (0, 3, false),
+                (10, 20, false),
+                (0, 10, false),
+                (0, 3, true),
+                (10, 20, true),
+            ],
+            outcomes: outcomes.clone(),
+        },
+        DataSourceBuilder::new(scan).with_init_global(),
+    )
+    .with_filter_pushdown()
+    .register(&conn)?;
+
+    // The filter is not accepted, so DuckDB still applies it to the rows.
+    assert_eq!(
+        query_column_strings(&conn, "SELECT x::VARCHAR FROM stats_checked() WHERE x > 5", 0)?,
+        ["10", "20"]
+    );
+    // With NULLs possible a comparison only prunes when it is false for every value.
+    let outcomes = outcomes.lock().unwrap();
+    assert_eq!(
+        &outcomes[..5],
+        [
+            AlwaysFalse,
+            AlwaysTrue,
+            NoPruningPossible,
+            AlwaysFalse,
+            NoPruningPossible
+        ]
+    );
     Ok(())
 }

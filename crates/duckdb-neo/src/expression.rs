@@ -104,7 +104,8 @@ impl<'a> Expression<'a> {
         })
     }
 
-    pub fn stats(&self, context: &Context, stats: Stats<'_>) -> Result<FilterPropagateResult> {
+    /// Check this predicate over one column against the statistics of that column, e.g. to skip a row group.
+    pub fn stats(&self, context: &Context, stats: &Stats<'_>) -> Result<FilterPropagateResult> {
         check_api_call!(
             ffi::duckdb_v2_expression_check_statistics,
             context.raw(),
