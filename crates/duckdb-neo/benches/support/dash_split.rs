@@ -13,7 +13,7 @@ use duckdb_neo::{
         InitGlobalInfo, InitLocalInfo,
     },
     signature::{FunctionParameter, SignatureBuilder},
-    table_function::{BindFunctionHandle, TableFunctionBuilder, TableFunctionCallbacks},
+    table_function::{BindFunctionHandle, ColumnIndex, TableFunctionBuilder, TableFunctionCallbacks},
     types::UncheckedString,
 };
 
@@ -136,7 +136,7 @@ impl DataSourceCallbacks for DashSplit {
 
         for position in 0..column_info.count()? {
             match column_info.get_column_index(position)? {
-                0 => {
+                ColumnIndex::Declared(0) => {
                     let mut vector = output.get_vector_at_mut::<i64>(position)?;
                     // SAFETY: the loop below writes every row.
                     unsafe { vector.set_size_uninit(parts.len())? };

@@ -33,6 +33,7 @@ use crate::{
     ffi,
     handles::DataSourceHandle,
     raw::RawExt,
+    table_function::ColumnIndex,
     value::Value,
 };
 
@@ -60,11 +61,11 @@ macro_rules! column_accessors {
                 check_api_call!($count, *self.handle, RET).map(|count: ffi::idx_t| count as usize)
             }
 
-            /// Return the index of the declared column that the scan's column at `index` stands for.
+            /// Return the column that the scan's column at `index` stands for.
             ///
             /// Fails if `index` is out of bounds.
-            pub fn get_column_index(&self, index: usize) -> Result<usize> {
-                check_api_call!($index, *self.handle, index as u64, RET).map(|column: ffi::idx_t| column as usize)
+            pub fn get_column_index(&self, index: usize) -> Result<ColumnIndex> {
+                check_api_call!($index, *self.handle, index as u64, RET).and_then(ColumnIndex::from_raw)
             }
         }
     };

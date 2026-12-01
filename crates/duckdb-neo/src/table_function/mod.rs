@@ -6,13 +6,16 @@
 //! Functions that can apply the query's filters themselves implement
 //! [`TableFilterPushdownCallbacks`], functions whose batches carry a single
 //! value for some columns implement [`TablePartitioningCallbacks`], and
-//! functions that know their columns' statistics implement [`TableStatsCallbacks`].
+//! functions that know their columns' statistics implement [`TableStatsCallbacks`],
+//! and functions that describe their scan in query plans implement [`TableToStringCallbacks`].
 //! Readers wrapped by a [`MultiFileFunctionBuilder`](crate::multi_file::MultiFileFunctionBuilder)
 //! can also implement [`TableGetBindInfoCallbacks`].
 
 use std::any::Any;
+use std::collections::HashMap;
 
-use crate::ffi;
+use crate::enums::TableFunctionProperty;
+use crate::{Error, ffi, str_from_tuple};
 
 use crate::stats::Stats;
 use crate::{
@@ -31,6 +34,50 @@ use crate::{
     signature::SignatureBuilder,
     value::Value,
 };
+
+ffi_enum_redeclaration! {
+    /// A column a table function can produce next to the columns it declares in bind.
+    ///
+    /// Declared with [`TableFunctionBuilder::add_virtual_column`]. A query asks for it by name,
+    /// and the scan sees it as [`ColumnIndex::Virtual`].
+    pub enum TableVirtualColumn <- ffi::DUCKDB_V2_TABLE_VIRTUAL_COLUMN {
+        /// `file_row_number`, a `BIGINT` holding the position of the row within the file it was read from,
+        /// counting from 0.
+        FileRowNumber = DUCKDB_V2_TABLE_VIRTUAL_COLUMN_FILE_ROW_NUMBER,
+    }
+}
+
+/// A column of a scan: one declared in bind, or a virtual column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ColumnIndex {
+    /// The column at this index in bind declaration order.
+    Declared(usize),
+    /// A virtual column declared with [`TableFunctionBuilder::add_virtual_column`].
+    Virtual(TableVirtualColumn),
+}
+
+impl ColumnIndex {
+    /// The bind-declared index, or `None` for a virtual column.
+    pub fn declared(self) -> Option<usize> {
+        match self {
+            ColumnIndex::Declared(index) => Some(index),
+            ColumnIndex::Virtual(_) => None,
+        }
+    }
+
+    pub(crate) fn from_raw(index: ffi::idx_t) -> Result<Self> {
+        // The C API identifies a virtual column by 2^63 plus its enum value.
+        const VIRTUAL_COLUMN_START: ffi::idx_t = 1 << 63;
+        let Some(offset) = index.checked_sub(VIRTUAL_COLUMN_START) else {
+            return Ok(ColumnIndex::Declared(index as usize));
+        };
+        [TableVirtualColumn::FileRowNumber]
+            .into_iter()
+            .find(|column| *column as ffi::idx_t == offset)
+            .map(ColumnIndex::Virtual)
+            .ok_or_else(|| Error::internal(format!("unknown virtual column index {index:#x}")))
+    }
+}
 
 ffi_enum_redeclaration! {
     pub enum OrderPreservation <- ffi::DUCKDB_V2_ORDER_PRESERVATION {
@@ -53,6 +100,35 @@ impl<'a> BindFunctionHandle<'a> {
             name.len() as u64,
             logical_type.raw()
         )
+    }
+
+    /// Return the number of input columns of a table in-out function; 0 for a function without an operator.
+    pub fn input_column_count(&self) -> Result<usize> {
+        check_api_call!(ffi::duckdb_v2_table_function_bind_get_input_column_count, *self.0, RET)
+            .map(|count| count as usize)
+    }
+
+    /// Return the type of the input column at `index`.
+    pub fn input_column_type(&self, index: usize) -> Result<LogicalType> {
+        check_api_call!(
+            ffi::duckdb_v2_table_function_bind_get_input_column_type,
+            *self.0,
+            index as u64,
+            RET
+        )
+        .map(|handle| LogicalType { handle })
+    }
+
+    /// Return the name of the input column at `index`; empty for positional arguments.
+    pub fn input_column_name(&self, index: usize) -> Result<&str> {
+        check_api_call!(
+            ffi::duckdb_v2_table_function_bind_get_input_column_name,
+            *self.0,
+            index as u64,
+            RET,
+            RET_2,
+        )
+        .map(str_from_tuple)
     }
 
     /// Hint the output row count to the optimizer; a different actual count is not an error.
@@ -112,15 +188,15 @@ impl<'a> PushdownData<'a> {
         .map(|column_count| column_count as usize)
     }
 
-    /// Map a pushdown-time position to its bind-declared column index.
-    pub fn get_column_index(&self, projected_index: usize) -> Result<usize> {
+    /// Map a pushdown-time position to the column it stands for.
+    pub fn get_column_index(&self, projected_index: usize) -> Result<ColumnIndex> {
         check_api_call!(
             ffi::duckdb_v2_table_function_filter_pushdown_get_column_index,
             *self.handle,
             projected_index as u64,
             RET
         )
-        .map(|original_index| original_index as usize)
+        .and_then(ColumnIndex::from_raw)
     }
 
     /// Return the number of filter predicates offered for pushdown, combined with `AND`.
@@ -172,6 +248,28 @@ fn filter_pushdown_callback<T: TableFilterPushdownCallbacks>(
     )?;
 
     T::pushdown_filter(user_data, context, bind_data, PushdownData { handle: &info })
+}
+
+fn to_string_callback<T: TableToStringCallbacks>(
+    info: ffi::duckdb_v2_table_function_to_string_info_handle,
+) -> Result<()> {
+    let user_data = get_callback_data!(&T, ffi::duckdb_v2_table_function_to_string_get_user_data, info)?;
+    let bind_data = get_callback_data!(
+        &T::BindData,
+        ffi::duckdb_v2_table_function_to_string_get_bind_data,
+        info
+    )?;
+
+    T::table_to_string(user_data, bind_data, |key: &str, value: &str| {
+        check_api_call!(
+            ffi::duckdb_v2_table_function_to_string_set,
+            info,
+            key.as_ptr().cast(),
+            key.len() as u64,
+            value.as_ptr().cast(),
+            value.len() as u64,
+        )
+    })
 }
 
 fn get_bind_info_callback<T: TableGetBindInfoCallbacks>(
@@ -280,7 +378,10 @@ pub struct TableFunctionBuilder<T: TableFunctionCallbacks, S: DataSourceCallback
     user_data: OpaqueHandle<T>,
     data_source: DataSourceBuilder<S>,
     projection_pushdown: bool,
+    virtual_columns: Vec<TableVirtualColumn>,
+    properties: HashMap<ffi::DUCKDB_V2_FUNCTION_PROPERTY_KEY, ffi::DUCKDB_V2_FUNCTION_PROPERTY_VALUE>,
     filter_pushdown_callback: ffi::duckdb_v2_table_function_filter_pushdown_callback_fn,
+    to_string_callback: ffi::duckdb_v2_table_function_to_string_callback_fn,
     partitioning_callback: ffi::duckdb_v2_table_function_partitioning_callback_fn,
     stats_callback: ffi::duckdb_v2_table_function_stats_callback_fn,
     get_bind_info_callback: ffi::duckdb_v2_table_function_get_bind_info_callback_fn,
@@ -296,6 +397,19 @@ impl<T: TableFilterPushdownCallbacks, S: DataSourceCallbacks<BindData = T::BindD
             T = TableFilterPushdownCallbacks,
             args = (info: ffi::duckdb_v2_table_function_filter_pushdown_info_handle),
             exec = filter_pushdown_callback,
+        };
+        self
+    }
+}
+
+impl<T: TableToStringCallbacks, S: DataSourceCallbacks<BindData = T::BindData>> TableFunctionBuilder<T, S> {
+    /// Describe the scan in query plans through [`TableToStringCallbacks`].
+    pub fn with_to_string(mut self) -> Self {
+        self.to_string_callback = callback_trampoline! {
+            T = TableToStringCallbacks,
+            context = none,
+            args = (info: ffi::duckdb_v2_table_function_to_string_info_handle),
+            exec = to_string_callback,
         };
         self
     }
@@ -352,12 +466,22 @@ impl<T: TableFunctionCallbacks, S: DataSourceCallbacks<BindData = T::BindData>> 
             signature,
             user_data: OpaqueHandle::new(implementation),
             data_source,
+            properties: HashMap::new(),
             projection_pushdown: false,
             filter_pushdown_callback: None,
+            to_string_callback: None,
             partitioning_callback: None,
             stats_callback: None,
+            virtual_columns: Vec::new(),
             get_bind_info_callback: None,
         }
+    }
+
+    /// Set a DuckDB function property.
+    pub fn set_property(mut self, item: TableFunctionProperty) -> Self {
+        let (key, value) = item.into();
+        self.properties.insert(key, value);
+        self
     }
 
     /// Enable or disable projection pushdown.
@@ -367,6 +491,12 @@ impl<T: TableFunctionCallbacks, S: DataSourceCallbacks<BindData = T::BindData>> 
     /// contains those projected columns in the reported order.
     pub fn with_projection_pushdown(mut self, projection_pushdown: bool) -> Self {
         self.projection_pushdown = projection_pushdown;
+        self
+    }
+
+    /// Declare a virtual column the scan produces when a query asks for it; requires projection pushdown.
+    pub fn add_virtual_column(mut self, virtual_column: TableVirtualColumn) -> Self {
+        self.virtual_columns.push(virtual_column);
         self
     }
 
@@ -383,6 +513,10 @@ impl<T: TableFunctionCallbacks, S: DataSourceCallbacks<BindData = T::BindData>> 
         let docs = check_api_call!(ffi::duckdb_v2_table_function_get_docs, handle.raw(), RET)?;
 
         std::mem::take(&mut self.signature).build(link, &signature, &docs)?;
+
+        for (key, value) in &self.properties {
+            check_api_call!(ffi::duckdb_v2_table_function_set_property, handle.raw(), *key, *value)?;
+        }
 
         check_api_call!(
             ffi::duckdb_v2_table_function_set_projection_pushdown,
@@ -413,6 +547,14 @@ impl<T: TableFunctionCallbacks, S: DataSourceCallbacks<BindData = T::BindData>> 
             )?;
         }
 
+        if self.to_string_callback.is_some() {
+            check_api_call!(
+                ffi::duckdb_v2_table_function_set_to_string_callback,
+                handle.raw(),
+                self.to_string_callback
+            )?;
+        }
+
         if self.partitioning_callback.is_some() {
             check_api_call!(
                 ffi::duckdb_v2_table_function_set_partitioning_callback,
@@ -434,6 +576,14 @@ impl<T: TableFunctionCallbacks, S: DataSourceCallbacks<BindData = T::BindData>> 
                 ffi::duckdb_v2_table_function_set_stats_callback,
                 handle.raw(),
                 self.stats_callback
+            )?;
+        }
+
+        for virtual_column in &self.virtual_columns {
+            check_api_call!(
+                ffi::duckdb_v2_table_function_add_virtual_column,
+                handle.raw(),
+                (*virtual_column).into()
             )?;
         }
 
@@ -491,6 +641,21 @@ pub trait TableFilterPushdownCallbacks: TableFunctionCallbacks {
         context: &Context,
         bind_data: &Self::BindData,
         pushdown_data: PushdownData<'_>,
+    ) -> Result<()>;
+}
+
+/// Describes a table function's scan in query plans, e.g. for `EXPLAIN` and the profiler.
+///
+/// Enable the callback with [`TableFunctionBuilder::with_to_string`]. The plan then shows the
+/// reported pairs instead of the function name. With profiling it also runs during execution,
+/// concurrently per worker thread, and an error there fails the query.
+pub trait TableToStringCallbacks: TableFunctionCallbacks {
+    /// Report key-value pairs through `add_callback`, in display order; a repeated key replaces its value.
+    /// Only report what bind determined, since this may run more than once per bind.
+    fn table_to_string<F: Fn(&str, &str) -> Result<()>>(
+        &self,
+        bind_data: &Self::BindData,
+        add_callback: F,
     ) -> Result<()>;
 }
 

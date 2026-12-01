@@ -140,9 +140,9 @@ impl From<FunctionPropertyCollation> for ffi::DUCKDB_V2_FUNCTION_PROPERTY_VALUE 
     }
 }
 
-/// An optimizer property to apply when registering a function.
+/// An optimizer property to apply when registering a scalar function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FunctionProperty {
+pub enum ScalarFunctionProperty {
     /// Set result stability across rows and queries; defaults to [`FunctionPropertyStability::Consistent`].
     Stability(FunctionPropertyStability),
     /// Whether null arguments reach the function; defaults to `false` (NULL in, NULL out).
@@ -156,20 +156,20 @@ pub enum FunctionProperty {
 
 /// An optimizer property to apply when registering an aggregate function.
 ///
-/// Wraps the shared [`FunctionProperty`] values and adds the aggregate-only ones,
+/// Wraps the [`ScalarFunctionProperty`] values and adds the aggregate-only ones,
 /// which DuckDB rejects on other function types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AggregateFunctionProperty {
     /// A property shared by every function type.
-    Shared(FunctionProperty),
+    Shared(ScalarFunctionProperty),
     /// Whether an aggregate's result depends on input order; defaults to `true`.
     AggregateOrderDependent(bool),
     /// Whether `DISTINCT` can affect an aggregate's result; defaults to `true`.
     AggregateDistinctDependent(bool),
 }
 
-impl From<FunctionProperty> for AggregateFunctionProperty {
-    fn from(property: FunctionProperty) -> Self {
+impl From<ScalarFunctionProperty> for AggregateFunctionProperty {
+    fn from(property: ScalarFunctionProperty) -> Self {
         AggregateFunctionProperty::Shared(property)
     }
 }
@@ -203,19 +203,19 @@ impl From<AggregateFunctionProperty>
     }
 }
 
-impl From<FunctionProperty>
+impl From<ScalarFunctionProperty>
     for (
         ffi::DUCKDB_V2_FUNCTION_PROPERTY_KEY,
         ffi::DUCKDB_V2_FUNCTION_PROPERTY_VALUE,
     )
 {
-    fn from(property: FunctionProperty) -> Self {
+    fn from(property: ScalarFunctionProperty) -> Self {
         match property {
-            FunctionProperty::Stability(stability) => (
+            ScalarFunctionProperty::Stability(stability) => (
                 ffi::DUCKDB_V2_FUNCTION_PROPERTY_KEY::DUCKDB_V2_FUNCTION_PROPERTY_STABILITY,
                 stability.into(),
             ),
-            FunctionProperty::HasSpecialNullHandling(has_special_null_handling) => (
+            ScalarFunctionProperty::HasSpecialNullHandling(has_special_null_handling) => (
                 ffi::DUCKDB_V2_FUNCTION_PROPERTY_KEY::DUCKDB_V2_FUNCTION_PROPERTY_NULL_HANDLING,
                 if has_special_null_handling {
                     ffi::DUCKDB_V2_FUNCTION_PROPERTY_VALUE::DUCKDB_V2_FUNCTION_PROPERTY_NULL_HANDLING_SPECIAL
@@ -223,7 +223,7 @@ impl From<FunctionProperty>
                     ffi::DUCKDB_V2_FUNCTION_PROPERTY_VALUE::DUCKDB_V2_FUNCTION_PROPERTY_NULL_HANDLING_DEFAULT
                 },
             ),
-            FunctionProperty::IsFallible(is_fallible) => (
+            ScalarFunctionProperty::IsFallible(is_fallible) => (
                 ffi::DUCKDB_V2_FUNCTION_PROPERTY_KEY::DUCKDB_V2_FUNCTION_PROPERTY_FALLIBILITY,
                 if is_fallible {
                     ffi::DUCKDB_V2_FUNCTION_PROPERTY_VALUE::DUCKDB_V2_FUNCTION_PROPERTY_FALLIBILITY_FALLIBLE
@@ -231,9 +231,33 @@ impl From<FunctionProperty>
                     ffi::DUCKDB_V2_FUNCTION_PROPERTY_VALUE::DUCKDB_V2_FUNCTION_PROPERTY_FALLIBILITY_INFALLIBLE
                 },
             ),
-            FunctionProperty::CollationHandling(collation_handling) => (
+            ScalarFunctionProperty::CollationHandling(collation_handling) => (
                 ffi::DUCKDB_V2_FUNCTION_PROPERTY_KEY::DUCKDB_V2_FUNCTION_PROPERTY_COLLATION_HANDLING,
                 collation_handling.into(),
+            ),
+        }
+    }
+}
+
+/// An optimizer property to apply when registering a table function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TableFunctionProperty {
+    /// Set scan stability; defaults to [`FunctionPropertyStability::Volatile`].
+    /// [`FunctionPropertyStability::ConsistentWithinQuery`] lets the optimizer share identical scans.
+    Stability(FunctionPropertyStability),
+}
+
+impl From<TableFunctionProperty>
+    for (
+        ffi::DUCKDB_V2_FUNCTION_PROPERTY_KEY,
+        ffi::DUCKDB_V2_FUNCTION_PROPERTY_VALUE,
+    )
+{
+    fn from(property: TableFunctionProperty) -> Self {
+        match property {
+            TableFunctionProperty::Stability(stability) => (
+                ffi::DUCKDB_V2_FUNCTION_PROPERTY_KEY::DUCKDB_V2_FUNCTION_PROPERTY_STABILITY,
+                stability.into(),
             ),
         }
     }
@@ -322,7 +346,8 @@ mod tests {
         assert_traits::<LogicalTypeID>();
         assert_traits::<FunctionPropertyStability>();
         assert_traits::<FunctionPropertyCollation>();
-        assert_traits::<FunctionProperty>();
+        assert_traits::<ScalarFunctionProperty>();
         assert_traits::<AggregateFunctionProperty>();
+        assert_traits::<TableFunctionProperty>();
     }
 }

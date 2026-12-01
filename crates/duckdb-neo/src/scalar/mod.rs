@@ -18,7 +18,7 @@ use crate::builder_helpers::{
     ArgCount, OpaqueHandle, callback_trampoline, get_callback_data, into_opaque, into_opaque_eq, register_callback,
 };
 use crate::data_chunk::{RowCount, VectorCollection};
-use crate::enums::FunctionProperty;
+use crate::enums::ScalarFunctionProperty;
 use crate::handles::{ScalarFunctionBuilderHandle, ScalarFunctionBuilderLink};
 use crate::logical_type::LogicalType;
 use crate::signature::SignatureBuilder;
@@ -243,7 +243,7 @@ impl<T: ScalarCallbacks> ScalarFunctionBuilder<T> {
     }
 
     /// Set a DuckDB function property.
-    pub fn set_property(mut self, item: FunctionProperty) -> Self {
+    pub fn set_property(mut self, item: ScalarFunctionProperty) -> Self {
         let (key, value) = item.into();
         self.properties.insert(key, value);
         self

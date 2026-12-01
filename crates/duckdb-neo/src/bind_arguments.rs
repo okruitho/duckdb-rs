@@ -182,7 +182,7 @@ mod tests {
         connection::{Connection, Context},
         data_chunk::{DataChunk, VectorCollection},
         data_source::{DataSourceBuilder, DataSourceCallbacks, ExecInfo},
-        enums::FunctionProperty,
+        enums::ScalarFunctionProperty,
         environment::{Environment, StorageLocation},
         logical_type::LogicalTypeID,
         pragma_function::{PragmaFunctionBuilder, PragmaQueryCallbacks},
@@ -464,7 +464,7 @@ mod tests {
         // Without special NULL handling, a NULL argument folds the call to NULL before bind.
         ScalarFunctionBuilder::new("probe", signature, probe)
             .with_bind()
-            .set_property(FunctionProperty::HasSpecialNullHandling(true))
+            .set_property(ScalarFunctionProperty::HasSpecialNullHandling(true))
             .register(&conn)?;
 
         conn.execute("SELECT probe(NULL::INTEGER)", Parameters::None)?;

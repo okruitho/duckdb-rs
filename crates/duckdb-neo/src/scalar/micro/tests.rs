@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::*;
 use crate::{
     Error, Parameters,
-    enums::FunctionProperty,
+    enums::ScalarFunctionProperty,
     environment::{Environment, StorageLocation},
     error::DuckDBError,
     instance::{AttachBuilder, InstanceBuilder},
@@ -103,7 +103,7 @@ fn properties_control_null_handling() -> Result<()> {
             }
             Ok(())
         })
-        .set_property(FunctionProperty::HasSpecialNullHandling(special))
+        .set_property(ScalarFunctionProperty::HasSpecialNullHandling(special))
         .register(&conn)?;
     }
     let chunk = conn

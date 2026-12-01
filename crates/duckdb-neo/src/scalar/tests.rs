@@ -250,7 +250,7 @@ fn test_scalar_property() -> crate::Result<()> {
             .return_type(i32::logical_type(&conn)?),
         BasicScalarFunction,
     )
-    .set_property(FunctionProperty::HasSpecialNullHandling(true))
+    .set_property(ScalarFunctionProperty::HasSpecialNullHandling(true))
     .register(&conn)?;
 
     ScalarFunctionBuilder::new(

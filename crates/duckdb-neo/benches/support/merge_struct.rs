@@ -5,7 +5,7 @@ use duckdb_neo::{
     AsDuckDBUnion, Error, Parameters, Result,
     connection::{Connection, Context},
     data_chunk::VectorCollection,
-    enums::FunctionProperty,
+    enums::ScalarFunctionProperty,
     logical_type::LogicalType,
     scalar::{ScalarCallbacks, ScalarFunctionBuilder},
     signature::{FunctionParameter, SignatureBuilder},
@@ -167,7 +167,7 @@ pub fn register(conn: &Connection) -> Result<()> {
         .param(FunctionParameter::new::<Amount>("d"))
         .return_type(LogicalType::from_text(conn, &output)?);
     ScalarFunctionBuilder::new("merge_struct", signature, MergeStruct)
-        .set_property(FunctionProperty::HasSpecialNullHandling(true))
+        .set_property(ScalarFunctionProperty::HasSpecialNullHandling(true))
         .register(conn)
 }
 
