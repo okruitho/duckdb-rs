@@ -144,20 +144,43 @@ pub(crate) fn into_opaque_eq<T: PartialEq>(value: T) -> ffi::duckdb_v2_opaque {
     }
 }
 
-pub(crate) unsafe fn get_opaque_data_ref<'a, T>(ptr: *mut c_void) -> Option<&'a T> {
-    if ptr.is_null() {
-        None
-    } else {
-        Some(unsafe { &*(ptr as *const T) })
+/// Typed view of an opaque pointer read from a callback info handle; see [`get_callback_data!`].
+///
+/// Implemented for `&T`, `&mut T`, `Option<&T>` and `Option<&mut T>`. The `Option` forms accept NULL;
+/// the bare references treat NULL as an INTERNAL error naming `getter`.
+pub(crate) trait CallbackData: Sized {
+    /// # Safety
+    /// `ptr` must be NULL or point to a live `T` that outlives the returned reference, and a
+    /// `&mut T` must not alias any other live reference to it.
+    unsafe fn from_ptr(ptr: *mut c_void, getter: &'static str) -> Result<Self>;
+}
+
+impl<T> CallbackData for Option<&T> {
+    unsafe fn from_ptr(ptr: *mut c_void, _: &'static str) -> Result<Self> {
+        Ok(unsafe { (ptr as *const T).as_ref() })
     }
 }
 
-pub(crate) unsafe fn get_opaque_data_ref_mut<'a, T>(ptr: *mut c_void) -> Option<&'a mut T> {
-    if ptr.is_null() {
-        None
-    } else {
-        Some(unsafe { &mut *(ptr as *mut T) })
+impl<T> CallbackData for Option<&mut T> {
+    unsafe fn from_ptr(ptr: *mut c_void, _: &'static str) -> Result<Self> {
+        Ok(unsafe { (ptr as *mut T).as_mut() })
     }
+}
+
+impl<T> CallbackData for &T {
+    unsafe fn from_ptr(ptr: *mut c_void, getter: &'static str) -> Result<Self> {
+        unsafe { Option::<&T>::from_ptr(ptr, getter) }?.ok_or_else(|| null_callback_data(getter))
+    }
+}
+
+impl<T> CallbackData for &mut T {
+    unsafe fn from_ptr(ptr: *mut c_void, getter: &'static str) -> Result<Self> {
+        unsafe { Option::<&mut T>::from_ptr(ptr, getter) }?.ok_or_else(|| null_callback_data(getter))
+    }
+}
+
+fn null_callback_data(getter: &str) -> Error {
+    Error::internal(format!("{getter} returned NULL"))
 }
 
 fn panic_message(panic: &(dyn Any + Send)) -> &str {
@@ -251,43 +274,23 @@ macro_rules! register_callback {
     };
 }
 
-macro_rules! get_user_data {
-    ($ffi_call:expr, $handle:expr) => {{
-        let user_data = check_api_call!($ffi_call, $handle, RET)?;
-
-        unsafe { $crate::builder_helpers::get_opaque_data_ref::<T>(user_data) }.unwrap()
-    }};
-}
-
-macro_rules! get_bind_data {
-    ($ffi_call:expr, $handle:expr) => {{
-        let bind_data = check_api_call!($ffi_call, $handle, RET)?;
-
-        unsafe { $crate::builder_helpers::get_opaque_data_ref::<T::BindData>(bind_data) }
-    }};
-}
-
-macro_rules! get_init_data {
-    ($ffi_call:expr, $handle:expr) => {{
-        let bind_data = check_api_call!($ffi_call, $handle, RET)?;
-
-        unsafe { $crate::builder_helpers::get_opaque_data_ref::<T::InitData>(bind_data) }
-    }};
-}
-
-macro_rules! get_global_state {
-    ($ffi_call:expr, $handle:expr) => {{
-        let global_data = check_api_call!($ffi_call, $handle, RET)?;
-
-        unsafe { $crate::builder_helpers::get_opaque_data_ref::<T::GlobalState>(global_data) }
-    }};
-}
-
-macro_rules! get_local_state {
-    ($ffi_call:expr, $handle:expr) => {{
-        let local_data = check_api_call!($ffi_call, $handle, RET)?;
-        unsafe { $crate::builder_helpers::get_opaque_data_ref_mut::<T::LocalState>(local_data) }
-    }};
+/// Calls an opaque-data getter on a callback info handle and casts the result to `$ty`.
+///
+/// `$ty` is one of the [`CallbackData`] forms and must name the type the matching setter stored.
+/// Evaluates to `Result<$ty>`.
+///
+/// # Usage
+/// ```ignore
+/// let bind_data = get_callback_data!(&T::BindData, ffi::duckdb_v2_table_function_exec_get_bind_data, info)?;
+/// let local = get_callback_data!(Option<&mut T::LocalState>, ffi::duckdb_v2_table_function_exec_get_local_state, info)?;
+/// ```
+macro_rules! get_callback_data {
+    ($ty:ty, $getter:expr, $handle:expr $(,)?) => {
+        $crate::check_api_call!($getter, $handle, RET).and_then(|data| {
+            // SAFETY: the caller names the type that the matching setter stored.
+            unsafe { <$ty as $crate::builder_helpers::CallbackData>::from_ptr(data, stringify!($getter)) }
+        })
+    };
 }
 
 macro_rules! ffi_enum_redeclaration {
@@ -332,11 +335,7 @@ use std::{any::Any, cell::RefCell, ffi::c_void, panic::AssertUnwindSafe};
 
 pub(crate) use callback_trampoline;
 pub(crate) use ffi_enum_redeclaration;
-pub(crate) use get_bind_data;
-pub(crate) use get_global_state;
-pub(crate) use get_init_data;
-pub(crate) use get_local_state;
-pub(crate) use get_user_data;
+pub(crate) use get_callback_data;
 pub(crate) use register_callback;
 
 #[cfg(test)]
