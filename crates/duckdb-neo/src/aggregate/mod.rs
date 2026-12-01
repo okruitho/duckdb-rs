@@ -18,6 +18,7 @@ use crate::{
     handles::{AggregateFunctionBuilderHandle, AggregateFunctionBuilderLink},
     logical_type::LogicalType,
     stats::Stats,
+    value::Value,
 };
 
 use crate::bind_arguments::ArgumentCounts;
@@ -450,6 +451,7 @@ pub struct AggregateFunctionBuilder<T: AggregateCallbacks> {
     name: String,
     signature: SignatureBuilder,
     properties: HashMap<ffi::DUCKDB_V2_FUNCTION_PROPERTY_KEY, ffi::DUCKDB_V2_FUNCTION_PROPERTY_VALUE>,
+    generic_properties: HashMap<String, Value>,
     user_data: OpaqueHandle<T>,
     stats_callback: ffi::duckdb_v2_aggregate_function_stats_callback_fn,
 }
@@ -461,6 +463,7 @@ impl<T: AggregateCallbacks> AggregateFunctionBuilder<T> {
             name: name.into(),
             signature,
             properties: HashMap::new(),
+            generic_properties: HashMap::new(),
             user_data: OpaqueHandle::new(implementation),
             stats_callback: None,
         }
@@ -470,6 +473,12 @@ impl<T: AggregateCallbacks> AggregateFunctionBuilder<T> {
     pub fn set_property(mut self, item: impl Into<AggregateFunctionProperty>) -> Self {
         let (key, value) = item.into().into();
         self.properties.insert(key, value);
+        self
+    }
+
+    /// Set a named property read by the engine or extensions, e.g. `duckdb.aggregate.non_null_selector_domain`.
+    pub fn set_generic_property(mut self, key: impl Into<String>, value: Value) -> Self {
+        self.generic_properties.insert(key.into(), value);
         self
     }
 
@@ -493,6 +502,16 @@ impl<T: AggregateCallbacks> AggregateFunctionBuilder<T> {
                 handle.raw(),
                 *key,
                 *value
+            )?;
+        }
+
+        for (key, value) in &self.generic_properties {
+            check_api_call!(
+                ffi::duckdb_v2_aggregate_function_set_generic_property,
+                handle.raw(),
+                key.as_ptr().cast(),
+                key.len() as u64,
+                value.raw()
             )?;
         }
 

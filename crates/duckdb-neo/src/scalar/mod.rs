@@ -23,6 +23,7 @@ use crate::handles::{ScalarFunctionBuilderHandle, ScalarFunctionBuilderLink};
 use crate::logical_type::LogicalType;
 use crate::signature::SignatureBuilder;
 use crate::stats::Stats;
+use crate::value::Value;
 use crate::vector::{Access, Unknown, Vector};
 use crate::{
     Result, check_api_call,
@@ -160,6 +161,7 @@ pub struct ScalarFunctionBuilder<T: ScalarCallbacks> {
     name: String,
     signature: SignatureBuilder,
     properties: HashMap<ffi::DUCKDB_V2_FUNCTION_PROPERTY_KEY, ffi::DUCKDB_V2_FUNCTION_PROPERTY_VALUE>,
+    generic_properties: HashMap<String, Value>,
     user_data: OpaqueHandle<T>,
     bind_callback: ffi::duckdb_v2_scalar_function_bind_callback_fn,
     init_callback: ffi::duckdb_v2_scalar_function_init_callback_fn,
@@ -231,6 +233,7 @@ impl<T: ScalarCallbacks> ScalarFunctionBuilder<T> {
             name: name.into(),
             signature,
             properties: HashMap::new(),
+            generic_properties: HashMap::new(),
             user_data: OpaqueHandle::new(implementation),
             bind_callback: None,
             init_callback: None,
@@ -243,6 +246,12 @@ impl<T: ScalarCallbacks> ScalarFunctionBuilder<T> {
     pub fn set_property(mut self, item: FunctionProperty) -> Self {
         let (key, value) = item.into();
         self.properties.insert(key, value);
+        self
+    }
+
+    /// Set a named property read by the engine or extensions, e.g. `duckdb.collation.combinable`.
+    pub fn set_generic_property(mut self, key: impl Into<String>, value: Value) -> Self {
+        self.generic_properties.insert(key.into(), value);
         self
     }
 
@@ -262,6 +271,16 @@ impl<T: ScalarCallbacks> ScalarFunctionBuilder<T> {
 
         for (key, value) in &self.properties {
             check_api_call!(ffi::duckdb_v2_scalar_function_set_property, handle.raw(), *key, *value)?;
+        }
+
+        for (key, value) in &self.generic_properties {
+            check_api_call!(
+                ffi::duckdb_v2_scalar_function_set_generic_property,
+                handle.raw(),
+                key.as_ptr().cast(),
+                key.len() as u64,
+                value.raw()
+            )?;
         }
 
         check_api_call!(

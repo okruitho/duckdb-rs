@@ -3,7 +3,7 @@
 use duckdb_loadable_macros::AsRaw;
 
 use crate::connection::Context;
-use crate::{FromRaw, ffi};
+use crate::ffi;
 
 use crate::raw::RawExt;
 use crate::stats::Stats;

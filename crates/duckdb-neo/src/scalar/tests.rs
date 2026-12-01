@@ -1,6 +1,6 @@
 use crate::{
-    DuckDBType, Parameters,
-    connection::Context,
+    DuckDBType, Parameters, ToValue,
+    connection::{Connection, Context},
     environment::{Environment, StorageLocation},
     instance::{AttachBuilder, InstanceBuilder},
     logical_type::LogicalTypeID,
@@ -271,6 +271,75 @@ fn test_scalar_property() -> crate::Result<()> {
     assert_eq!(chunk.get_vector_at::<i32>(0)?.reader()?.get(0)?, Some(&42));
     assert_eq!(chunk.get_vector_at::<i32>(1)?.reader()?.get(0)?, None);
     assert!(result.next_chunk()?.is_none());
+
+    Ok(())
+}
+
+fn register_lower_collation(conn: &Connection, name: &str, combinable: Option<Value>) -> Result<()> {
+    let mut builder = MicroScalar::create(
+        name,
+        |_ctx, input: Vector<'_, String>, mut output: Vector<'_, String>| {
+            let mut writer = output.writer()?;
+            for (row, value) in input.reader()?.iter().enumerate() {
+                writer.set_option(row, value.map(str::to_lowercase).as_deref())?;
+            }
+            Ok(())
+        },
+    );
+    if let Some(combinable) = combinable {
+        builder = builder.set_generic_property("duckdb.collation.combinable", combinable);
+    }
+
+    let handle = conn.create_scalar_function_handle()?;
+    builder.build(&handle, conn)?;
+    let schema = "collations";
+    check_api_call!(
+        ffi::duckdb_v2_scalar_function_set_schema,
+        handle.raw(),
+        schema.as_ptr().cast(),
+        schema.len() as u64
+    )?;
+    conn.register_scalar_function(handle)
+}
+
+#[test]
+fn test_scalar_generic_property() -> crate::Result<()> {
+    let env = Environment::new()?;
+    let instance = env.open(StorageLocation::InMemory)?;
+    let conn = instance.connect()?;
+
+    register_lower_collation(&conn, "neo_combinable", Some(true.value(&conn)?))?;
+    register_lower_collation(&conn, "neo_plain", None)?;
+    register_lower_collation(&conn, "neo_text", Some("true".value(&conn)?))?;
+
+    let compare = |collation: &str| -> Result<Option<bool>> {
+        let sql = format!("SELECT 'A' COLLATE {collation} = 'a'");
+        let chunk = conn
+            .query(&sql, Parameters::None)?
+            .next_chunk()?
+            .expect("expected a result chunk");
+        Ok(chunk.get_vector_at::<bool>(0)?.reader()?.get(0)?.copied())
+    };
+
+    assert_eq!(compare("neo_plain")?, Some(true));
+    // `nfc` is not combinable, so it only applies together with a combinable collation.
+    assert_eq!(compare("nfc.neo_combinable")?, Some(true));
+    // Only a BOOLEAN value marks a collation as combinable.
+    for collation in ["nfc.neo_plain", "nfc.neo_text"] {
+        let err = compare(collation).expect_err("collation is not combinable");
+        assert_eq!(err.code, crate::error::DuckDBError::QueryBinder, "{err}");
+    }
+
+    let result = ScalarFunctionBuilder::new(
+        "empty_property_name",
+        SignatureBuilder::new()
+            .param(FunctionParameter::new::<i32>("input"))
+            .return_type(i32::logical_type(&conn)?),
+        BasicScalarFunction,
+    )
+    .set_generic_property("", true.value(&conn)?)
+    .register(&conn);
+    assert!(result.is_err());
 
     Ok(())
 }
