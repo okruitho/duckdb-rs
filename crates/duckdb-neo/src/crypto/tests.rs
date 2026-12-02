@@ -418,3 +418,58 @@ fn test_registration_rules() -> Result<()> {
     assert!(!stats.provider_dropped.load(Ordering::SeqCst));
     Ok(())
 }
+
+const HASH_FUNCTIONS: [HashFunction; 3] = [HashFunction::Md5, HashFunction::Sha1, HashFunction::Sha256];
+
+#[test]
+fn test_hash_digest_size() -> Result<()> {
+    let sizes = HASH_FUNCTIONS
+        .into_iter()
+        .map(hash_digest_size)
+        .collect::<Result<Vec<_>>>()?;
+    assert_eq!(sizes, [16, 20, 32]);
+    for function in HASH_FUNCTIONS {
+        assert_eq!(hash_digest_size(function)?, function.digest_size());
+    }
+    Ok(())
+}
+
+#[test]
+fn test_built_in_support() -> Result<()> {
+    let env = Environment::new()?;
+    let instance = env.open(StorageLocation::InMemory)?;
+    if has_secure_provider(&instance) {
+        // another provider, e.g. httpfs, supports a different set
+        return Ok(());
+    }
+    for function in HASH_FUNCTIONS {
+        assert!(supports_hash(&instance, function)?, "{function:?}");
+        assert_eq!(
+            supports_hmac(&instance, function)?,
+            function == HashFunction::Sha256,
+            "{function:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn test_provider_adds_support() -> Result<()> {
+    let Some((_env, instance, _stats)) = setup()? else {
+        return Ok(());
+    };
+    // The provider serves HMAC-SHA1, the built-in fallback HMAC-SHA256.
+    assert!(supports_hmac(&instance, HashFunction::Sha1)?);
+    assert!(supports_hmac(&instance, HashFunction::Sha256)?);
+    assert!(!supports_hmac(&instance, HashFunction::Md5)?);
+    for function in HASH_FUNCTIONS {
+        assert!(supports_hash(&instance, function)?, "{function:?}");
+    }
+
+    // A provider without `with_hmac` adds nothing.
+    let env = Environment::new()?;
+    let other = env.open(StorageLocation::InMemory)?;
+    CryptoProviderBuilder::new(XorProvider(Arc::default())).register(&other)?;
+    assert!(!supports_hmac(&other, HashFunction::Sha1)?);
+    Ok(())
+}
