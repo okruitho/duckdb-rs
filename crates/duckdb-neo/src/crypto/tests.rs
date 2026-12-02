@@ -25,7 +25,7 @@ struct Stats {
     hash_calls: AtomicUsize,
     hmac_calls: AtomicUsize,
     random_calls: AtomicUsize,
-    streams: Mutex<Vec<(CryptoCypher, CryptoMode)>>,
+    streams: Mutex<Vec<(CryptoCypherType, CryptoMode)>>,
     iv_lengths: Mutex<Vec<usize>>,
     aad_lengths: Mutex<Vec<usize>>,
     fail_init: AtomicBool,
@@ -57,7 +57,7 @@ impl Drop for XorStream {
 impl CryptoProviderCallbacks for XorProvider {
     type Stream = XorStream;
 
-    fn create(&self, cipher: CryptoCypher, mode: CryptoMode, key: &[u8]) -> Result<XorStream> {
+    fn create(&self, cipher: CryptoCypherType, mode: CryptoMode, key: &[u8]) -> Result<XorStream> {
         self.0.creates.fetch_add(1, Ordering::SeqCst);
         self.0.streams.lock().unwrap().push((cipher, mode));
         Ok(XorStream {
@@ -144,7 +144,7 @@ fn has_secure_provider(instance: &Instance) -> bool {
 
 /// One cipher stream through the instance's provider, in place or into a separate buffer.
 struct Run<'a> {
-    cipher: CryptoCypher,
+    cipher: CryptoCypherType,
     mode: CryptoMode,
     iv: &'a [u8],
     aad: &'a [u8],
@@ -258,7 +258,7 @@ fn test_gcm_round_trip() -> Result<()> {
         let ciphertext = run_cipher(
             &instance,
             Run {
-                cipher: CryptoCypher::AesGcm,
+                cipher: CryptoCypherType::AesGcm,
                 mode: CryptoMode::Encrypt,
                 iv: &iv,
                 aad: b"aad",
@@ -273,7 +273,7 @@ fn test_gcm_round_trip() -> Result<()> {
         let decrypted = run_cipher(
             &instance,
             Run {
-                cipher: CryptoCypher::AesGcm,
+                cipher: CryptoCypherType::AesGcm,
                 mode: CryptoMode::Decrypt,
                 iv: &iv,
                 aad: b"aad",
@@ -291,8 +291,8 @@ fn test_gcm_round_trip() -> Result<()> {
     assert_eq!(
         stats.streams.lock().unwrap()[..2],
         [
-            (CryptoCypher::AesGcm, CryptoMode::Encrypt),
-            (CryptoCypher::AesGcm, CryptoMode::Decrypt)
+            (CryptoCypherType::AesGcm, CryptoMode::Encrypt),
+            (CryptoCypherType::AesGcm, CryptoMode::Decrypt)
         ]
     );
     Ok(())
@@ -307,7 +307,7 @@ fn test_ctr_has_no_tag() -> Result<()> {
     let ciphertext = run_cipher(
         &instance,
         Run {
-            cipher: CryptoCypher::AesCtr,
+            cipher: CryptoCypherType::AesCtr,
             mode: CryptoMode::Encrypt,
             iv: &iv,
             aad: &[],
@@ -319,7 +319,7 @@ fn test_ctr_has_no_tag() -> Result<()> {
     let decrypted = run_cipher(
         &instance,
         Run {
-            cipher: CryptoCypher::AesCtr,
+            cipher: CryptoCypherType::AesCtr,
             mode: CryptoMode::Decrypt,
             iv: &iv,
             aad: &[],
@@ -345,7 +345,7 @@ fn test_callback_errors_and_panics_surface() -> Result<()> {
     let error = run_cipher(
         &instance,
         Run {
-            cipher: CryptoCypher::AesGcm,
+            cipher: CryptoCypherType::AesGcm,
             mode: CryptoMode::Decrypt,
             iv: &iv,
             aad: &[],
@@ -363,7 +363,7 @@ fn test_callback_errors_and_panics_surface() -> Result<()> {
     let error = run_cipher(
         &instance,
         Run {
-            cipher: CryptoCypher::AesGcm,
+            cipher: CryptoCypherType::AesGcm,
             mode: CryptoMode::Encrypt,
             iv: &iv,
             aad: &[],
@@ -381,7 +381,7 @@ fn test_callback_errors_and_panics_surface() -> Result<()> {
     let error = run_cipher(
         &instance,
         Run {
-            cipher: CryptoCypher::AesGcm,
+            cipher: CryptoCypherType::AesGcm,
             mode: CryptoMode::Encrypt,
             iv: &iv,
             aad: &[],
@@ -470,7 +470,7 @@ fn test_encrypted_database_round_trip() -> Result<()> {
     }
 
     let streams = stats.streams.lock().unwrap();
-    for cipher in [CryptoCypher::AesGcm, CryptoCypher::AesCtr] {
+    for cipher in [CryptoCypherType::AesGcm, CryptoCypherType::AesCtr] {
         for mode in [CryptoMode::Encrypt, CryptoMode::Decrypt] {
             assert!(streams.contains(&(cipher, mode)), "{cipher:?} {mode:?} unused");
         }

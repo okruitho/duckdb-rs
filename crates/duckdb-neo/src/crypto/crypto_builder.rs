@@ -6,47 +6,19 @@
 //! [`with_hash`](CryptoProviderBuilder::with_hash) and [`with_hmac`](CryptoProviderBuilder::with_hmac);
 //! DuckDB's built-in implementation serves every function they do not declare.
 
-use std::{ffi::c_void, ptr, slice};
+use std::{ffi::c_void, ptr};
 
 use crate::{
     Result,
     builder_helpers::{
-        OpaqueHandle, callback_trampoline, drop_opaque, ffi_enum_redeclaration, handle_unwind, register_callback,
+        OpaqueHandle, callback_trampoline, drop_opaque, from_raw_parts, handle_unwind, register_callback,
     },
+    crypto::{CryptoCypherType, CryptoMode, HashFunction},
     error::{Error, check_api_call},
     ffi,
     handles::{CryptoProviderBuilderHandle, CryptoProviderBuilderLink},
     raw::RawExt,
 };
-
-ffi_enum_redeclaration! {
-    /// A cipher: an algorithm together with its mode of operation.
-    pub enum CryptoCypher <- ffi::DUCKDB_V2_CRYPTO_CIPHER {
-        /// AES-GCM: 12-byte IV, optional additional authenticated data, 16-byte authentication tag.
-        AesGcm = DUCKDB_V2_CRYPTO_CIPHER_AES_GCM,
-        /// AES-CTR: 16-byte IV (the initial counter block), no authentication tag.
-        AesCtr = DUCKDB_V2_CRYPTO_CIPHER_AES_CTR,
-    }
-}
-
-ffi_enum_redeclaration! {
-    /// The direction of a cipher stream.
-    pub enum CryptoMode <- ffi::DUCKDB_V2_CRYPTO_MODE {
-        Encrypt = DUCKDB_V2_CRYPTO_MODE_ENCRYPT,
-        Decrypt = DUCKDB_V2_CRYPTO_MODE_DECRYPT,
-    }
-}
-
-ffi_enum_redeclaration! {
-    /// A hash function, for hashing and HMAC.
-    pub enum HashFunction <- ffi::DUCKDB_V2_CRYPTO_HASH_FUNCTION {
-        /// MD5. Not collision resistant; for legacy formats only.
-        Md5 = DUCKDB_V2_CRYPTO_HASH_MD5,
-        /// SHA-1. Not collision resistant; for legacy formats only.
-        Sha1 = DUCKDB_V2_CRYPTO_HASH_SHA1,
-        Sha256 = DUCKDB_V2_CRYPTO_HASH_SHA256,
-    }
-}
 
 impl HashFunction {
     /// Return the size in bytes of the function's digest, which is also the size of its HMAC.
@@ -59,37 +31,8 @@ impl HashFunction {
     }
 }
 
-fn provider<'a, T: CryptoProviderCallbacks>(user_data: *mut c_void) -> Result<&'a T> {
-    // SAFETY: `build` sets the user data to a `T` that DuckDB keeps alive while it calls the provider.
-    unsafe { user_data.cast::<T>().as_ref() }.ok_or_else(|| Error::internal("crypto provider user data is NULL"))
-}
-
-fn stream<'a, T: CryptoProviderCallbacks>(stream: *mut c_void) -> Result<&'a mut T::Stream> {
-    // SAFETY: `create_callback` boxed a `T::Stream`, and DuckDB never uses one stream concurrently.
-    unsafe { stream.cast::<T::Stream>().as_mut() }.ok_or_else(|| Error::internal("crypto stream is NULL"))
-}
-
-fn bytes<'a>(data: *const u8, length: ffi::idx_t, name: &str) -> Result<&'a [u8]> {
-    if length == 0 {
-        return Ok(&[]);
-    }
-    if data.is_null() {
-        return Err(Error::internal(format!("crypto callback received a NULL {name}")));
-    }
-    // SAFETY: DuckDB passes `length` readable bytes that stay valid during the callback.
-    Ok(unsafe { slice::from_raw_parts(data, length as usize) })
-}
-
-fn bytes_mut<'a>(data: *mut u8, length: ffi::idx_t, name: &str) -> Result<&'a mut [u8]> {
-    if length == 0 {
-        return Ok(&mut []);
-    }
-    if data.is_null() {
-        return Err(Error::internal(format!("crypto callback received a NULL {name}")));
-    }
-    // SAFETY: DuckDB passes `length` writable bytes that nothing else accesses during the callback.
-    Ok(unsafe { slice::from_raw_parts_mut(data, length as usize) })
-}
+const USER_DATA: &str = "crypto provider user data";
+const STREAM: &str = "crypto stream";
 
 fn create_callback<T: CryptoProviderCallbacks>(
     user_data: *mut c_void,
@@ -99,18 +42,14 @@ fn create_callback<T: CryptoProviderCallbacks>(
     key_length: ffi::idx_t,
     stream: *mut *mut c_void,
 ) -> Result<()> {
-    if stream.is_null() {
-        return Err(Error::internal("crypto callback received a NULL stream slot"));
-    }
-    let created = T::create(
-        provider::<T>(user_data)?,
-        cipher.try_into()?,
-        mode.try_into()?,
-        bytes(key, key_length, "key")?,
-    )?;
+    // SAFETY: DuckDB passes the provider's user data, a stream slot and a key, all valid during the call.
+    let provider: &T = unsafe { from_raw_parts(user_data, 1, USER_DATA) }?;
+    let slot: &mut *mut c_void = unsafe { from_raw_parts(stream, 1, "crypto stream slot") }?;
+    let key = unsafe { from_raw_parts(key, key_length, "crypto key") }?;
 
-    // SAFETY: `stream` is a valid slot; `destroy_callback` frees the box.
-    unsafe { stream.write(Box::into_raw(Box::new(created)).cast()) };
+    let created = T::create(provider, cipher.try_into()?, mode.try_into()?, key)?;
+    // `destroy_callback` frees the box.
+    *slot = Box::into_raw(Box::new(created)).cast();
     Ok(())
 }
 
@@ -122,12 +61,14 @@ fn init_callback<T: CryptoProviderCallbacks>(
     aad: *const u8,
     aad_length: ffi::idx_t,
 ) -> Result<()> {
-    T::init(
-        provider::<T>(user_data)?,
-        self::stream::<T>(stream)?,
-        bytes(iv, iv_length, "IV")?,
-        bytes(aad, aad_length, "AAD")?,
-    )
+    // SAFETY: `create_callback` boxed the stream, which DuckDB never uses concurrently, and the buffers
+    // are valid during the call.
+    let provider: &T = unsafe { from_raw_parts(user_data, 1, USER_DATA) }?;
+    let stream = unsafe { from_raw_parts(stream, 1, STREAM) }?;
+    let iv = unsafe { from_raw_parts(iv, iv_length, "crypto IV") }?;
+    let aad = unsafe { from_raw_parts(aad, aad_length, "crypto AAD") }?;
+
+    T::init(provider, stream, iv, aad)
 }
 
 fn update_callback<T: CryptoProviderCallbacks>(
@@ -139,9 +80,6 @@ fn update_callback<T: CryptoProviderCallbacks>(
     out_capacity: ffi::idx_t,
     out_length: *mut ffi::idx_t,
 ) -> Result<()> {
-    if out_length.is_null() {
-        return Err(Error::internal("crypto callback received a NULL output length"));
-    }
     if out_capacity < in_length {
         return Err(Error::invalid_parameter(
             "crypto output buffer is smaller than the input",
@@ -156,14 +94,14 @@ fn update_callback<T: CryptoProviderCallbacks>(
         unsafe { ptr::copy(in_, out, in_length as usize) };
     }
 
-    T::update(
-        provider::<T>(user_data)?,
-        self::stream::<T>(stream)?,
-        bytes_mut(out, in_length, "output")?,
-    )?;
+    // SAFETY: as in `init_callback`; the input is no longer read once it is in `out`.
+    let provider: &T = unsafe { from_raw_parts(user_data, 1, USER_DATA) }?;
+    let stream = unsafe { from_raw_parts(stream, 1, STREAM) }?;
+    let data = unsafe { from_raw_parts(out, in_length, "crypto output") }?;
+    let out_length: &mut ffi::idx_t = unsafe { from_raw_parts(out_length, 1, "crypto output length") }?;
 
-    // SAFETY: checked for NULL above.
-    unsafe { out_length.write(in_length) };
+    T::update(provider, stream, data)?;
+    *out_length = in_length;
     Ok(())
 }
 
@@ -173,11 +111,12 @@ fn finalize_callback<T: CryptoProviderCallbacks>(
     tag: *mut u8,
     tag_length: ffi::idx_t,
 ) -> Result<()> {
-    T::finalize(
-        provider::<T>(user_data)?,
-        self::stream::<T>(stream)?,
-        bytes_mut(tag, tag_length, "tag")?,
-    )
+    // SAFETY: as in `init_callback`.
+    let provider: &T = unsafe { from_raw_parts(user_data, 1, USER_DATA) }?;
+    let stream = unsafe { from_raw_parts(stream, 1, STREAM) }?;
+    let tag = unsafe { from_raw_parts(tag, tag_length, "crypto tag") }?;
+
+    T::finalize(provider, stream, tag)
 }
 
 unsafe extern "C" fn destroy_callback<T: CryptoProviderCallbacks>(_user_data: *mut c_void, stream: *mut c_void) {
@@ -193,7 +132,11 @@ unsafe extern "C" fn destroy_callback<T: CryptoProviderCallbacks>(_user_data: *m
 }
 
 fn random_callback<T: CryptoProviderCallbacks>(user_data: *mut c_void, out: *mut u8, length: ffi::idx_t) -> Result<()> {
-    T::random(provider::<T>(user_data)?, bytes_mut(out, length, "output")?)
+    // SAFETY: DuckDB passes the provider's user data and a buffer of `length` bytes, valid during the call.
+    let provider: &T = unsafe { from_raw_parts(user_data, 1, USER_DATA) }?;
+    let out = unsafe { from_raw_parts(out, length, "crypto output") }?;
+
+    T::random(provider, out)
 }
 
 fn hash_callback<T: CryptoProviderHashCallback>(
@@ -204,12 +147,12 @@ fn hash_callback<T: CryptoProviderHashCallback>(
     out: *mut u8,
 ) -> Result<()> {
     let function = HashFunction::try_from(function)?;
-    T::hash(
-        provider::<T>(user_data)?,
-        function,
-        bytes(in_, in_length, "input")?,
-        bytes_mut(out, function.digest_size() as ffi::idx_t, "digest")?,
-    )
+    // SAFETY: DuckDB passes the provider's user data, the input and a digest-sized output, valid during the call.
+    let provider: &T = unsafe { from_raw_parts(user_data, 1, USER_DATA) }?;
+    let input = unsafe { from_raw_parts(in_, in_length, "crypto input") }?;
+    let out = unsafe { from_raw_parts(out, function.digest_size() as ffi::idx_t, "crypto digest") }?;
+
+    T::hash(provider, function, input, out)
 }
 
 fn hmac_callback<T: CryptoProviderHmacCallback>(
@@ -222,13 +165,13 @@ fn hmac_callback<T: CryptoProviderHmacCallback>(
     out: *mut u8,
 ) -> Result<()> {
     let function = HashFunction::try_from(function)?;
-    T::hmac(
-        provider::<T>(user_data)?,
-        function,
-        bytes(key, key_length, "key")?,
-        bytes(in_, in_length, "input")?,
-        bytes_mut(out, function.digest_size() as ffi::idx_t, "MAC")?,
-    )
+    // SAFETY: as in `hash_callback`, plus a key of `key_length` bytes.
+    let provider: &T = unsafe { from_raw_parts(user_data, 1, USER_DATA) }?;
+    let key = unsafe { from_raw_parts(key, key_length, "crypto key") }?;
+    let input = unsafe { from_raw_parts(in_, in_length, "crypto input") }?;
+    let out = unsafe { from_raw_parts(out, function.digest_size() as ffi::idx_t, "crypto MAC") }?;
+
+    T::hmac(provider, function, key, input, out)
 }
 
 /// Builds a crypto provider and registers it on an instance.
@@ -434,7 +377,7 @@ pub trait CryptoProviderCallbacks: Send + Sync + 'static {
 
     /// **Create:** start a stream of `cipher` in `mode` with `key`, which is 16, 24 or 32 bytes long.
     /// Every cipher and key length must be supported.
-    fn create(&self, cipher: CryptoCypher, mode: CryptoMode, key: &[u8]) -> Result<Self::Stream>;
+    fn create(&self, cipher: CryptoCypherType, mode: CryptoMode, key: &[u8]) -> Result<Self::Stream>;
 
     /// **Init:** set the IV and, for AES-GCM, the additional authenticated data, which may be empty.
     /// GCM IVs are 12 bytes, or 16 for databases in the legacy v0 format; CTR IVs are 16 bytes.
@@ -462,7 +405,3 @@ pub trait CryptoProviderHmacCallback: CryptoProviderCallbacks {
     /// **HMAC:** write the HMAC of `input` under `key` into `out`, which is [`HashFunction::digest_size`] bytes long.
     fn hmac(&self, function: HashFunction, key: &[u8], input: &[u8], out: &mut [u8]) -> Result<()>;
 }
-
-#[cfg(test)]
-#[cfg_attr(coverage_nightly, coverage(off))]
-mod tests;
