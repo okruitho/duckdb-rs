@@ -142,69 +142,14 @@ fn has_secure_provider(instance: &Instance) -> bool {
     check_api_call!(ffi::duckdb_v2_crypto_random_bytes, instance.raw(), &raw mut byte, 1).is_ok()
 }
 
-/// One cipher stream through the instance's provider, in place or into a separate buffer.
-struct Run<'a> {
-    cipher: CryptoCypherType,
-    mode: CryptoMode,
-    iv: &'a [u8],
-    aad: &'a [u8],
-    in_place: bool,
-}
-
-fn run_cipher(instance: &Instance, run: Run<'_>, input: &[u8], tag: &mut [u8]) -> Result<Vec<u8>> {
-    let Run {
-        cipher,
-        mode,
-        iv,
-        aad,
-        in_place,
-    } = run;
-    let mut stream = check_api_call!(
-        ffi::duckdb_v2_crypto_cipher_create,
-        instance.raw(),
-        cipher.into(),
-        mode.into(),
-        KEY.as_ptr(),
-        KEY.len() as ffi::idx_t,
-        RET
-    )?;
-    let result = (|| {
-        check_api_call!(
-            ffi::duckdb_v2_crypto_cipher_init,
-            stream,
-            iv.as_ptr(),
-            iv.len() as ffi::idx_t,
-            if aad.is_empty() { std::ptr::null() } else { aad.as_ptr() },
-            aad.len() as ffi::idx_t
-        )?;
-        let mut output = if in_place { input.to_vec() } else { vec![0; input.len()] };
-        let in_ptr = if in_place { output.as_ptr() } else { input.as_ptr() };
-        let written: ffi::idx_t = check_api_call!(
-            ffi::duckdb_v2_crypto_cipher_update,
-            stream,
-            in_ptr,
-            input.len() as ffi::idx_t,
-            output.as_mut_ptr(),
-            output.len() as ffi::idx_t,
-            RET
-        )?;
-        assert_eq!(written as usize, input.len());
-        let tag_ptr = if tag.is_empty() {
-            std::ptr::null_mut()
-        } else {
-            tag.as_mut_ptr()
-        };
-        check_api_call!(
-            ffi::duckdb_v2_crypto_cipher_finalize,
-            stream,
-            tag_ptr,
-            tag.len() as ffi::idx_t
-        )?;
-        Ok(output)
-    })();
-    // SAFETY: the stream was created above and is not used afterwards.
-    unsafe { ffi::duckdb_v2_crypto_cipher_destroy(&raw mut stream) };
-    result
+/// Runs `input` through any cipher, in two parts so the stream is continued.
+fn apply(cipher: &mut impl Cipher, input: &[u8]) -> Result<Vec<u8>> {
+    let mut output = vec![0; input.len()];
+    let (first_in, second_in) = input.split_at(input.len() / 2);
+    let (first_out, second_out) = output.split_at_mut(input.len() / 2);
+    cipher.update(first_in, first_out)?;
+    cipher.update(second_in, second_out)?;
+    Ok(output)
 }
 
 fn hash(instance: &Instance, function: HashFunction, data: &[u8]) -> Result<Vec<u8>> {
@@ -253,43 +198,22 @@ fn test_gcm_round_trip() -> Result<()> {
     let iv = [5_u8; 12];
     let plaintext = b"hello crypto provider";
 
-    for in_place in [true, false] {
-        let mut tag = [0_u8; 16];
-        let ciphertext = run_cipher(
-            &instance,
-            Run {
-                cipher: CryptoCypherType::AesGcm,
-                mode: CryptoMode::Encrypt,
-                iv: &iv,
-                aad: b"aad",
-                in_place,
-            },
-            plaintext,
-            &mut tag,
-        )?;
-        assert_eq!(ciphertext[0], b'h' ^ 0x42 ^ 5);
-        assert_eq!(tag, [0xAB; 16]);
+    let mut encrypt = AesGcm::<Encrypt>::new(&instance, &KEY, &iv, b"aad")?;
+    let ciphertext = apply(&mut encrypt, plaintext)?;
+    let tag = encrypt.finalize()?;
+    assert_eq!(ciphertext[0], b'h' ^ 0x42 ^ 5);
+    assert_eq!(tag, [0xAB; 16]);
 
-        let decrypted = run_cipher(
-            &instance,
-            Run {
-                cipher: CryptoCypherType::AesGcm,
-                mode: CryptoMode::Decrypt,
-                iv: &iv,
-                aad: b"aad",
-                in_place,
-            },
-            &ciphertext,
-            &mut tag,
-        )?;
-        assert_eq!(decrypted, plaintext);
-    }
+    let mut decrypt = AesGcm::<Decrypt>::new(&instance, &KEY, &iv, b"aad")?;
+    assert_eq!(apply(&mut decrypt, &ciphertext)?, plaintext);
+    decrypt.finalize(&tag)?;
 
-    assert_eq!(stats.creates.load(Ordering::SeqCst), 4);
-    assert_eq!(stats.drops.load(Ordering::SeqCst), 4);
-    assert_eq!(*stats.aad_lengths.lock().unwrap(), [3; 4]);
+    assert_eq!(stats.creates.load(Ordering::SeqCst), 2);
+    assert_eq!(stats.drops.load(Ordering::SeqCst), 2);
+    assert_eq!(*stats.iv_lengths.lock().unwrap(), [12, 12]);
+    assert_eq!(*stats.aad_lengths.lock().unwrap(), [3, 3]);
     assert_eq!(
-        stats.streams.lock().unwrap()[..2],
+        *stats.streams.lock().unwrap(),
         [
             (CryptoCypherType::AesGcm, CryptoMode::Encrypt),
             (CryptoCypherType::AesGcm, CryptoMode::Decrypt)
@@ -304,33 +228,50 @@ fn test_ctr_has_no_tag() -> Result<()> {
         return Ok(());
     };
     let iv = [3_u8; 16];
-    let ciphertext = run_cipher(
-        &instance,
-        Run {
-            cipher: CryptoCypherType::AesCtr,
-            mode: CryptoMode::Encrypt,
-            iv: &iv,
-            aad: &[],
-            in_place: true,
-        },
-        b"counter",
-        &mut [],
-    )?;
-    let decrypted = run_cipher(
-        &instance,
-        Run {
-            cipher: CryptoCypherType::AesCtr,
-            mode: CryptoMode::Decrypt,
-            iv: &iv,
-            aad: &[],
-            in_place: false,
-        },
-        &ciphertext,
-        &mut [],
-    )?;
-    assert_eq!(decrypted, b"counter");
+
+    let mut encrypt = AesCtr::<Encrypt>::new(&instance, &KEY, &iv)?;
+    let ciphertext = apply(&mut encrypt, b"counter")?;
+    encrypt.finalize()?;
+
+    let mut decrypt = AesCtr::<Decrypt>::new(&instance, &KEY, &iv)?;
+    assert_eq!(apply(&mut decrypt, &ciphertext)?, b"counter");
+    decrypt.finalize()?;
+
     assert_eq!(*stats.iv_lengths.lock().unwrap(), [16, 16]);
     assert_eq!(*stats.aad_lengths.lock().unwrap(), [0, 0]);
+    assert_eq!(
+        *stats.streams.lock().unwrap(),
+        [
+            (CryptoCypherType::AesCtr, CryptoMode::Encrypt),
+            (CryptoCypherType::AesCtr, CryptoMode::Decrypt)
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn test_raw_cipher_reaches_provider() -> Result<()> {
+    let Some((_env, instance, stats)) = setup()? else {
+        return Ok(());
+    };
+
+    // The raw cipher can pass sizes the typed ones rule out; DuckDB rejects them before the provider
+    // creates a stream, which only happens on init.
+    let mut raw = CryptoCipher::create(&instance, CryptoCypherType::AesGcm, CryptoMode::Encrypt, KEY)?;
+    assert!(raw.init([5_u8; 11], b"").is_err());
+    drop(raw);
+    assert_eq!(stats.creates.load(Ordering::SeqCst), 0);
+
+    let mut raw = CryptoCipher::create(&instance, CryptoCypherType::AesGcm, CryptoMode::Encrypt, KEY)?;
+    raw.init([5_u8; 12], b"")?;
+    assert_eq!(apply(&mut raw, b"hi")?, [b'h' ^ 0x42 ^ 5, b'i' ^ 0x42 ^ 5]);
+    let mut tag = [0_u8; 16];
+    raw.finalize(&mut tag)?;
+    assert_eq!(tag, [0xAB; 16]);
+    drop(raw);
+
+    assert_eq!(stats.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(stats.drops.load(Ordering::SeqCst), 1);
     Ok(())
 }
 
@@ -341,58 +282,25 @@ fn test_callback_errors_and_panics_surface() -> Result<()> {
     };
     let iv = [5_u8; 12];
 
-    let mut tag = [0_u8; 16];
-    let error = run_cipher(
-        &instance,
-        Run {
-            cipher: CryptoCypherType::AesGcm,
-            mode: CryptoMode::Decrypt,
-            iv: &iv,
-            aad: &[],
-            in_place: true,
-        },
-        b"data",
-        &mut tag,
-    )
-    .unwrap_err();
+    let mut decrypt = AesGcm::<Decrypt>::new(&instance, &KEY, &iv, &[])?;
+    apply(&mut decrypt, b"data")?;
+    let error = decrypt.finalize(&[0; 16]).unwrap_err();
     assert_eq!(error.code, DuckDBError::InputInvalid);
     assert!(error.message.contains("tag mismatch"), "{}", error.message);
 
     // A failing init still drops the stream that create made.
     stats.fail_init.store(true, Ordering::SeqCst);
-    let error = run_cipher(
-        &instance,
-        Run {
-            cipher: CryptoCypherType::AesGcm,
-            mode: CryptoMode::Encrypt,
-            iv: &iv,
-            aad: &[],
-            in_place: true,
-        },
-        b"data",
-        &mut tag,
-    )
-    .unwrap_err();
+    let error = AesGcm::<Encrypt>::new(&instance, &KEY, &iv, &[]).unwrap_err();
     assert_eq!(error.code, DuckDBError::InputInvalid);
     assert!(error.message.contains("init failed"), "{}", error.message);
     stats.fail_init.store(false, Ordering::SeqCst);
 
     stats.panic_update.store(true, Ordering::SeqCst);
-    let error = run_cipher(
-        &instance,
-        Run {
-            cipher: CryptoCypherType::AesGcm,
-            mode: CryptoMode::Encrypt,
-            iv: &iv,
-            aad: &[],
-            in_place: true,
-        },
-        b"data",
-        &mut tag,
-    )
-    .unwrap_err();
+    let mut encrypt = AesGcm::<Encrypt>::new(&instance, &KEY, &iv, &[])?;
+    let error = apply(&mut encrypt, b"data").unwrap_err();
     assert_eq!(error.code, DuckDBError::RuntimeInternal);
     assert!(error.message.contains("update panicked"), "{}", error.message);
+    drop(encrypt);
 
     assert_eq!(stats.creates.load(Ordering::SeqCst), 3);
     assert_eq!(stats.drops.load(Ordering::SeqCst), 3);

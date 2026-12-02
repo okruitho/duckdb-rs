@@ -40,3 +40,7 @@ use crate::builder_helpers::ffi_enum_redeclaration;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests;
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod cipher_tests;
