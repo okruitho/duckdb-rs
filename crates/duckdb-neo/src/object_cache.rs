@@ -5,21 +5,17 @@
 //! [`Instance::object_cache`](crate::instance::Instance::object_cache) or
 //! [`Context::object_cache`](crate::connection::Context::object_cache).
 
-use std::any::Any;
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::ptr::NonNull;
 
-use crate::builder_helpers::{handle_unwind, into_opaque};
+use crate::builder_helpers::{downcast_stored, handle_unwind, into_stored_opaque};
 use crate::error::check_api_call;
 use crate::ffi;
 use crate::raw::RawExt;
 use crate::{Error, Result};
 use duckdb_loadable_macros::{AsRaw, FromRaw};
-
-/// What an entry stores: the data behind a type tag, checked when it is read back.
-type Stored = Box<dyn Any + Send + Sync>;
 
 /// The object cache of an instance, borrowed for as long as the instance or context it came from.
 #[derive(Debug, AsRaw, FromRaw)]
@@ -44,7 +40,11 @@ unsafe impl<T: Send + Sync> Send for CacheEntry<T> {}
 unsafe impl<T: Send + Sync> Sync for CacheEntry<T> {}
 
 impl<T: 'static> CacheEntry<T> {
-    fn from_handle(handle: ffi::duckdb_v2_object_cache_entry_handle) -> Result<Option<Self>> {
+    fn from_handle(
+        handle: ffi::duckdb_v2_object_cache_entry_handle,
+        object_type: &str,
+        key: &str,
+    ) -> Result<Option<Self>> {
         if handle.is_null() {
             return Ok(None);
         }
@@ -53,13 +53,9 @@ impl<T: 'static> CacheEntry<T> {
             handle,
             data: NonNull::dangling(),
         };
-        let stored = check_api_call!(ffi::duckdb_v2_object_cache_entry_get_data, handle, RET)?;
+        let data = check_api_call!(ffi::duckdb_v2_object_cache_entry_get_data, handle, RET)?;
         // SAFETY: entries of this API store a `Stored`, which lives as long as the handle does.
-        let stored = unsafe { stored.cast::<Stored>().as_ref() }
-            .ok_or_else(|| Error::internal("object cache entry without data"))?;
-        let data = stored
-            .downcast_ref::<T>()
-            .ok_or_else(|| Error::invalid_input("the object cache entry holds data of another type"))?;
+        let data = unsafe { downcast_stored::<T>(data, format_args!("object cache entry '{object_type}' '{key}'")) }?;
         entry.data = NonNull::from(data);
         Ok(Some(entry))
     }
@@ -95,11 +91,11 @@ unsafe extern "C" fn create_callback<T: Send + Sync + 'static, F: FnOnce() -> Re
                 .take()
                 .ok_or_else(|| Error::internal("object cache create callback called twice"))?;
 
-            let stored: Stored = Box::new(create()?);
+            let created = create()?;
 
             // SAFETY: DuckDB hands out valid slots for the duration of the callback.
             unsafe {
-                data.write(into_opaque(stored));
+                data.write(into_stored_opaque(created));
                 size_bytes.write(size_of::<T>() as u64);
             }
             Ok(())
@@ -112,7 +108,6 @@ impl ObjectCache<'_> {
     /// Put `data` under the type and key, replacing any entry there.
     /// Accounted as `size_of::<T>()` bytes, which ignores heap data and pins zero-sized types.
     pub fn put<T: Send + Sync + 'static>(&self, object_type: &str, key: &str, data: T) -> Result<()> {
-        let stored: Stored = Box::new(data);
         check_api_call!(
             ffi::duckdb_v2_object_cache_put,
             self.raw(),
@@ -120,7 +115,7 @@ impl ObjectCache<'_> {
             object_type.len() as u64,
             key.as_ptr().cast(),
             key.len() as u64,
-            &mut into_opaque(stored),
+            &mut into_stored_opaque(data),
             size_of::<T>() as u64,
         )
     }
@@ -149,7 +144,7 @@ impl ObjectCache<'_> {
             key.len() as u64,
             RET
         )
-        .and_then(CacheEntry::from_handle)
+        .and_then(|handle| CacheEntry::from_handle(handle, object_type, key))
     }
 
     /// Look up the entry under the type and key, creating it with `create` if there is none.
@@ -174,7 +169,8 @@ impl ObjectCache<'_> {
             (&mut create as *mut Option<F>).cast::<c_void>(),
             RET
         )?;
-        CacheEntry::from_handle(handle)?.ok_or_else(|| Error::internal("object cache returned no entry"))
+        CacheEntry::from_handle(handle, object_type, key)?
+            .ok_or_else(|| Error::internal("object cache returned no entry"))
     }
 }
 
@@ -244,6 +240,10 @@ mod tests {
 
         let error = cache.get::<u64>(TYPE, "k").unwrap_err();
         assert_eq!(error.code, DuckDBError::InputInvalid);
+        assert_eq!(
+            error.message,
+            "object cache entry 'duckdb_neo.test' 'k' does not hold a `u64`"
+        );
         let error = cache.get_or_create(TYPE, "k", || Ok(1_i32)).unwrap_err();
         assert_eq!(error.code, DuckDBError::InputInvalid);
         assert_eq!(*cache.get::<u32>(TYPE, "k")?.unwrap(), 1);

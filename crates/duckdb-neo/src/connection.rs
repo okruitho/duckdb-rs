@@ -14,7 +14,6 @@
 use std::{
     cell::{Cell, OnceCell},
     marker::PhantomData,
-    os::raw::c_void,
     sync::{Arc, Mutex, Weak},
 };
 
@@ -285,18 +284,6 @@ impl Connection {
     pub fn query_metrics(&self) -> Result<QueryMetrics> {
         check_api_call!(ffi::duckdb_v2_connection_get_query_metrics, self.raw(), RET)
             .map(|handle| QueryMetrics { handle })
-    }
-
-    pub fn state(&self, key: &str) -> Result<Option<*mut c_void>> {
-        check_api_call!(
-            ffi::duckdb_v2_connection_get_state,
-            self.raw(),
-            key.as_ptr().cast(),
-            key.len() as u64,
-            RET,
-            RET_2
-        )
-        .map(|(found, d)| if found { Some(d) } else { None })
     }
 }
 
