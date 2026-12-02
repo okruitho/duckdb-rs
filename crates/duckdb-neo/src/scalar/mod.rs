@@ -163,6 +163,7 @@ pub struct ScalarFunctionBuilder<T: ScalarCallbacks> {
     properties: HashMap<ffi::DUCKDB_V2_FUNCTION_PROPERTY_KEY, ffi::DUCKDB_V2_FUNCTION_PROPERTY_VALUE>,
     generic_properties: HashMap<String, Value>,
     user_data: OpaqueHandle<T>,
+    schema: Option<String>,
     bind_callback: ffi::duckdb_v2_scalar_function_bind_callback_fn,
     init_callback: ffi::duckdb_v2_scalar_function_init_callback_fn,
     resolve_types_callback: ffi::duckdb_v2_scalar_function_resolve_types_callback_fn,
@@ -234,6 +235,7 @@ impl<T: ScalarCallbacks> ScalarFunctionBuilder<T> {
             signature,
             properties: HashMap::new(),
             generic_properties: HashMap::new(),
+            schema: None,
             user_data: OpaqueHandle::new(implementation),
             bind_callback: None,
             init_callback: None,
@@ -252,6 +254,11 @@ impl<T: ScalarCallbacks> ScalarFunctionBuilder<T> {
     /// Set a named property read by the engine or extensions, e.g. `duckdb.collation.combinable`.
     pub fn set_generic_property(mut self, key: impl Into<String>, value: Value) -> Self {
         self.generic_properties.insert(key.into(), value);
+        self
+    }
+
+    pub fn set_schema(mut self, schema: impl Into<String>) -> Self {
+        self.schema = Some(schema.into());
         self
     }
 
@@ -288,6 +295,15 @@ impl<T: ScalarCallbacks> ScalarFunctionBuilder<T> {
             handle.raw(),
             &mut self.user_data.to_handle()
         )?;
+
+        if let Some(schema) = self.schema.as_ref() {
+            check_api_call!(
+                ffi::duckdb_v2_scalar_function_set_schema,
+                handle.raw(),
+                schema.as_ptr().cast(),
+                schema.len() as u64
+            )?;
+        }
 
         if self.bind_callback.is_some() {
             check_api_call!(

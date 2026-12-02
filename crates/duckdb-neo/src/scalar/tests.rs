@@ -290,16 +290,9 @@ fn register_lower_collation(conn: &Connection, name: &str, combinable: Option<Va
         builder = builder.set_generic_property("duckdb.collation.combinable", combinable);
     }
 
-    let handle = conn.create_scalar_function_handle()?;
-    builder.build(&handle, conn)?;
-    let schema = "collations";
-    check_api_call!(
-        ffi::duckdb_v2_scalar_function_set_schema,
-        handle.raw(),
-        schema.as_ptr().cast(),
-        schema.len() as u64
-    )?;
-    conn.register_scalar_function(handle)
+    builder = builder.set_schema("collations");
+
+    builder.register(conn)
 }
 
 #[test]
