@@ -1671,7 +1671,7 @@ impl TableFilterPushdownCallbacks for StatsCheckFunction {
         let mut outcomes = self.outcomes.lock().unwrap();
         for &(min, max, has_null) in &self.ranges {
             let mut stats = crate::stats::Stats::new(context, &i64::logical_type(context)?)?;
-            let bounds = crate::connection::FFILink::create_value(
+            let bounds = crate::value::Value::create(
                 context,
                 crate::value::ValueInput::Struct {
                     names: &["min", "max", "has_null"],

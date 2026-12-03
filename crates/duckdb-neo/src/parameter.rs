@@ -1,4 +1,4 @@
-use crate::{Result, ToValue, connection::FFILink, ffi, ffi_str::HasPtr, value::Value};
+use crate::{Result, ToValue, connection::HasFactory, ffi, ffi_str::HasPtr, value::Value};
 
 /// A value that can be bound as a positional or named query parameter.
 ///
@@ -6,17 +6,17 @@ use crate::{Result, ToValue, connection::FFILink, ffi, ffi_str::HasPtr, value::V
 /// Existing [`Value`] handles are borrowed directly.
 pub trait QueryParameter {
     #[doc(hidden)]
-    fn to_parameter<'a>(&'a self, link: &dyn FFILink) -> Result<ParameterValue<'a>>;
+    fn to_parameter<'a>(&'a self, link: &dyn HasFactory) -> Result<ParameterValue<'a>>;
 }
 
 impl<T: ToValue> QueryParameter for T {
-    fn to_parameter<'a>(&'a self, link: &dyn FFILink) -> Result<ParameterValue<'a>> {
+    fn to_parameter<'a>(&'a self, link: &dyn HasFactory) -> Result<ParameterValue<'a>> {
         self.value(link).map(ParameterValue::Owned)
     }
 }
 
 impl QueryParameter for Value {
-    fn to_parameter<'a>(&'a self, _link: &dyn FFILink) -> Result<ParameterValue<'a>> {
+    fn to_parameter<'a>(&'a self, _link: &dyn HasFactory) -> Result<ParameterValue<'a>> {
         Ok(ParameterValue::Borrowed(self))
     }
 }
@@ -82,7 +82,7 @@ impl<'a> Parameters<'a> {
         Self::Named(params)
     }
 
-    pub(crate) fn into_values(self, link: &dyn FFILink) -> Result<(Option<Vec<&'a str>>, Vec<ParameterValue<'a>>)> {
+    pub(crate) fn into_values(self, link: &dyn HasFactory) -> Result<(Option<Vec<&'a str>>, Vec<ParameterValue<'a>>)> {
         match self {
             Parameters::None => Ok((None, Vec::new())),
             Parameters::Positional(params) => {

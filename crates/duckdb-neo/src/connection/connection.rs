@@ -12,10 +12,9 @@ use crate::statement::{PreparedStatement, Statements};
 use crate::{AsRaw, Parameters};
 use crate::{
     Result,
-    connection::{FFILink, Factory, HasFactory},
+    connection::{Factory, HasFactory},
     error::check_api_call,
     ffi,
-    object_cache::ObjectCache,
 };
 
 /// A session connected to a DuckDB instance.

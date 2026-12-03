@@ -6,7 +6,7 @@ use crate::connection::{Config, Connection};
 use crate::raw::RawExt;
 use crate::{
     AsRaw, Result,
-    connection::{FFILink, Factory, HasFactory},
+    connection::{Factory, HasFactory},
     error::check_api_call,
     ffi,
     object_cache::ObjectCache,
@@ -61,8 +61,6 @@ impl HasFactory for Context {
     }
 }
 
-impl FFILink for Context {}
-
 /// A [`Connection`] in the transaction of a callback's [`Context`], opened with
 /// [`Context::connect_in_transaction`] and closed when dropped.
 ///
@@ -99,8 +97,6 @@ impl HasFactory for ContextConnection<'_> {
         self.conn.factory()
     }
 }
-
-impl FFILink for ContextConnection<'_> {}
 
 impl AsRaw for ContextConnection<'_> {
     type Raw = ffi::duckdb_v2_connection_handle;

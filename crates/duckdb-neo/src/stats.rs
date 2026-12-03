@@ -92,7 +92,7 @@ mod tests {
     use super::*;
     use crate::{
         DuckDBType, ToValue,
-        connection::{Connection, FFILink},
+        connection::Connection,
         environment::{Environment, StorageLocation},
         error::DuckDBError,
         value::ValueInput,
@@ -107,10 +107,13 @@ mod tests {
     /// Integer statistics with the given bounds and no NULLs.
     fn bounded(conn: &Connection, min: i32, max: i32) -> Result<Stats<'static>> {
         let mut stats = Stats::new(conn, &i32::logical_type(conn)?)?;
-        let value = conn.create_value(ValueInput::Struct {
-            names: &["min", "max", "has_null"],
-            children: &[min.value(conn)?, max.value(conn)?, false.value(conn)?],
-        })?;
+        let value = crate::value::Value::create(
+            &conn,
+            ValueInput::Struct {
+                names: &["min", "max", "has_null"],
+                children: &[min.value(conn)?, max.value(conn)?, false.value(conn)?],
+            },
+        )?;
         stats.set_value(&value)?;
         Ok(stats)
     }
@@ -140,10 +143,13 @@ mod tests {
 
         // A failure leaves the statistics as they were.
         let mut stats = stats;
-        let bogus = conn.create_value(ValueInput::Struct {
-            names: &["no_such_field"],
-            children: &[1_i32.value(&conn)?],
-        })?;
+        let bogus = crate::value::Value::create(
+            &conn,
+            ValueInput::Struct {
+                names: &["no_such_field"],
+                children: &[1_i32.value(&conn)?],
+            },
+        )?;
         assert_eq!(stats.set_value(&bogus).unwrap_err().code, DuckDBError::InputInvalid);
         assert_eq!(
             stats.set_value(&1_i32.value(&conn)?).unwrap_err().code,

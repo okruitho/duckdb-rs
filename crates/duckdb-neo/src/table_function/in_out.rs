@@ -2,7 +2,7 @@ use crate::{
     Result,
     builder_helpers::ffi_enum_redeclaration,
     check_api_call,
-    connection::{FFILink, FunctionRegistrar},
+    connection::{FunctionRegistrar, HasFactory},
     enums::TableFunctionProperty,
     ffi,
     handles::TableFunctionBuilderHandle,
@@ -86,7 +86,7 @@ impl<T: TableFunctionCallbacks, O: OperatorCallbacks<BindData = T::BindData>> Op
         self
     }
 
-    fn build(&mut self, handle: &TableFunctionBuilderHandle, link: &dyn FFILink) -> Result<()> {
+    fn build(&mut self, handle: &TableFunctionBuilderHandle, link: &dyn HasFactory) -> Result<()> {
         self.common.build(handle, link)?;
 
         let operator = self.operator.build(link)?;

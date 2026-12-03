@@ -27,7 +27,7 @@ use crate::value::Value;
 use crate::vector::{Access, Unknown, Vector};
 use crate::{
     Result, check_api_call,
-    connection::{Context, FFILink, FunctionRegistrar},
+    connection::{Context, FunctionRegistrar, HasFactory},
     raw::{FromRaw, RawExt},
 };
 
@@ -262,7 +262,7 @@ impl<T: ScalarCallbacks> ScalarFunctionBuilder<T> {
         self
     }
 
-    fn build(&mut self, handle: &ScalarFunctionBuilderHandle, link: &dyn FFILink) -> Result<()> {
+    fn build(&mut self, handle: &ScalarFunctionBuilderHandle, link: &dyn HasFactory) -> Result<()> {
         let signature = check_api_call!(ffi::duckdb_v2_scalar_function_get_signature, handle.raw(), RET)?;
 
         let docs = check_api_call!(ffi::duckdb_v2_scalar_function_get_docs, handle.raw(), RET)?;

@@ -843,10 +843,13 @@ impl ScalarStatsCallbacks for ReportedStats {
         match self.mode {
             ReportMode::AssignBuilt => {
                 let mut built = Stats::new(context, &i64::logical_type(context)?)?;
-                let bounds = context.create_value(crate::value::ValueInput::Struct {
-                    names: &["min", "max", "has_null"],
-                    children: &[0_i64.value(context)?, 100_i64.value(context)?, false.value(context)?],
-                })?;
+                let bounds = crate::value::Value::create(
+                    context,
+                    crate::value::ValueInput::Struct {
+                        names: &["min", "max", "has_null"],
+                        children: &[0_i64.value(context)?, 100_i64.value(context)?, false.value(context)?],
+                    },
+                )?;
                 built.set_value(&bounds)?;
                 stats.assign(&built)
             }
