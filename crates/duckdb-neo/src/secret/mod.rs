@@ -4,7 +4,7 @@ pub use secret_function::*;
 
 use std::marker::PhantomData;
 
-use crate::connection::{Connection, Context};
+use crate::connection::{Connection, Context, ContextConnection};
 use crate::{
     Result, builder_helpers::ffi_enum_redeclaration, connection::HasFactory, error::check_api_call, ffi, value::Value,
 };
@@ -40,8 +40,6 @@ trait HasSecret {
 
 impl HasSecret for Connection {
     fn secret_lookup(&self, path: &str, secret_type: &str) -> Result<Option<(Secret<'static>, i64)>> {
-        let mut handle = std::ptr::null_mut();
-        let mut score = 0;
         check_api_call!(
             ffi::duckdb_v2_connection_lookup_secret,
             self.raw(),
@@ -49,10 +47,10 @@ impl HasSecret for Connection {
             path.len() as u64,
             secret_type.as_ptr().cast(),
             secret_type.len() as u64,
-            &mut handle,
-            &mut score
-        )?;
-        Ok(Secret::owned_or_none(handle).map(|secret| (secret, score)))
+            RET,
+            RET_2
+        )
+        .map(|(handle, score)| Secret::owned_or_none(handle).map(|secret| (secret, score)))
     }
 
     fn get_secret(&self, name: &str) -> Result<Option<Secret<'static>>> {
@@ -80,8 +78,6 @@ impl HasSecret for Connection {
 
 impl HasSecret for Context {
     fn secret_lookup(&self, path: &str, secret_type: &str) -> Result<Option<(Secret<'static>, i64)>> {
-        let mut handle = std::ptr::null_mut();
-        let mut score = 0;
         check_api_call!(
             ffi::duckdb_v2_context_lookup_secret,
             self.raw(),
@@ -89,10 +85,10 @@ impl HasSecret for Context {
             path.len() as u64,
             secret_type.as_ptr().cast(),
             secret_type.len() as u64,
-            &mut handle,
-            &mut score
-        )?;
-        Ok(Secret::owned_or_none(handle).map(|secret| (secret, score)))
+            RET,
+            RET_2
+        )
+        .map(|(handle, score)| Secret::owned_or_none(handle).map(|secret| (secret, score)))
     }
 
     fn get_secret(&self, name: &str) -> Result<Option<Secret<'static>>> {
@@ -115,6 +111,20 @@ impl HasSecret for Context {
             RET
         )
         .map(Secret::owned_or_none)
+    }
+}
+
+impl HasSecret for ContextConnection<'_> {
+    fn secret_lookup(&self, path: &str, secret_type: &str) -> Result<Option<(Secret<'static>, i64)>> {
+        HasSecret::secret_lookup(&**self, path, secret_type)
+    }
+
+    fn get_secret(&self, name: &str) -> Result<Option<Secret<'static>>> {
+        HasSecret::get_secret(&**self, name)
+    }
+
+    fn create(&self, secret: &Secret<'_>, on_conflict: OnConflict) -> Result<Option<Secret<'static>>> {
+        HasSecret::create(&**self, secret, on_conflict)
     }
 }
 
