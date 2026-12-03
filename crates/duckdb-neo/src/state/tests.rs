@@ -1,6 +1,6 @@
 use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use super::*;
@@ -38,14 +38,20 @@ fn test_get_or_create_runs_once() -> Result<()> {
     assert!(state.get::<u64>(KEY)?.is_none());
 
     let mut calls = 0;
-    let first = state.get_or_create(KEY, |_| {
-        calls += 1;
-        Ok(7_u64)
-    })?;
-    let second = state.get_or_create(KEY, |_| {
-        calls += 1;
-        Ok(0_u64)
-    })?;
+    let first = state.get_or_create(
+        KEY,
+        StateInitBuilder::new(|_| {
+            calls += 1;
+            Ok(7_u64)
+        }),
+    )?;
+    let second = state.get_or_create(
+        KEY,
+        StateInitBuilder::new(|_| {
+            calls += 1;
+            Ok(0_u64)
+        }),
+    )?;
     assert_eq!(calls, 1);
     assert_eq!((*first, *second), (7, 7));
     assert!(std::ptr::eq(first, second), "both share the data");
@@ -57,7 +63,7 @@ fn test_get_or_create_runs_once() -> Result<()> {
 fn test_type_mismatch_is_an_error() -> Result<()> {
     let (_env, conn) = open()?;
     let state = conn.state();
-    state.get_or_create(KEY, |_| Ok(1_u32))?;
+    state.get_or_create(KEY, StateInitBuilder::new(|_| Ok(1_u32)))?;
 
     let error = state.get::<u64>(KEY).unwrap_err();
     assert_eq!(error.code, DuckDBError::InputInvalid);
@@ -65,7 +71,9 @@ fn test_type_mismatch_is_an_error() -> Result<()> {
         error.message,
         "connection state 'duckdb_neo.test' does not hold a `u64`"
     );
-    let error = state.get_or_create(KEY, |_| Ok(1_i32)).unwrap_err();
+    let error = state
+        .get_or_create(KEY, StateInitBuilder::new(|_| Ok(1_i32)))
+        .unwrap_err();
     assert_eq!(error.code, DuckDBError::InputInvalid);
     assert_eq!(state.get::<u32>(KEY)?, Some(&1));
     Ok(())
@@ -77,7 +85,7 @@ fn test_remove_and_connection_drop_release_data() -> Result<()> {
     let drops = Arc::new(AtomicUsize::new(0));
     let state = conn.state();
 
-    state.get_or_create(KEY, |_| Ok(Tracked(drops.clone())))?;
+    state.get_or_create(KEY, StateInitBuilder::new(|_| Ok(Tracked(drops.clone()))))?;
     // SAFETY: no reference to the state's data is kept.
     unsafe { state.remove(KEY) }?;
     assert_eq!(drops.load(Ordering::SeqCst), 1);
@@ -85,7 +93,7 @@ fn test_remove_and_connection_drop_release_data() -> Result<()> {
     // SAFETY: as above.
     unsafe { state.remove("never there") }?;
 
-    state.get_or_create(KEY, |_| Ok(Tracked(drops.clone())))?;
+    state.get_or_create(KEY, StateInitBuilder::new(|_| Ok(Tracked(drops.clone()))))?;
     drop(conn);
     assert_eq!(drops.load(Ordering::SeqCst), 2);
     Ok(())
@@ -96,9 +104,12 @@ fn test_states_belong_to_one_connection() -> Result<()> {
     let env = Environment::new()?;
     let instance = env.open(StorageLocation::InMemory)?;
     let (first, second) = (instance.connect()?, instance.connect()?);
-    first.state().get_or_create(KEY, |_| Ok(1_u8))?;
+    first.state().get_or_create(KEY, StateInitBuilder::new(|_| Ok(1_u8)))?;
     assert!(second.state().get::<u8>(KEY)?.is_none());
-    assert_eq!(second.state().get_or_create(KEY, |_| Ok(2_u8))?, &2);
+    assert_eq!(
+        second.state().get_or_create(KEY, StateInitBuilder::new(|_| Ok(2_u8)))?,
+        &2
+    );
     assert_eq!(first.state().get::<u8>(KEY)?, Some(&1));
     Ok(())
 }
@@ -109,28 +120,36 @@ fn test_failing_init_leaves_no_state() -> Result<()> {
     let state = conn.state();
 
     let error = state
-        .get_or_create::<u64, _>(KEY, |_| Err(Error::invalid_input("cannot create")))
+        .get_or_create::<u64, _>(
+            KEY,
+            StateInitBuilder::new(|_| Err(Error::invalid_input("cannot create"))),
+        )
         .unwrap_err();
     assert!(error.message.contains("cannot create"), "{error}");
     assert!(state.get::<u64>(KEY)?.is_none());
 
     let error = state
-        .get_or_create::<u64, _>(KEY, |_| panic!("init panicked"))
+        .get_or_create::<u64, _>(KEY, StateInitBuilder::new(|_| panic!("init panicked")))
         .unwrap_err();
     assert!(error.message.contains("init panicked"), "{error}");
     assert!(state.get::<u64>(KEY)?.is_none());
 
-    assert_eq!(state.get_or_create(KEY, |_| Ok(5_u64))?, &5);
+    assert_eq!(state.get_or_create(KEY, StateInitBuilder::new(|_| Ok(5_u64)))?, &5);
     Ok(())
 }
 
 #[test]
 fn test_init_may_use_state() -> Result<()> {
     let (_env, conn) = open()?;
-    let value = conn.state().get_or_create(KEY, |context| {
-        let other = context.state().get_or_create(OTHER, |_| Ok(1_u64))?;
-        Ok(*other + 1)
-    })?;
+    let value = conn.state().get_or_create(
+        KEY,
+        StateInitBuilder::new(|context| {
+            let other = context
+                .state()
+                .get_or_create(OTHER, StateInitBuilder::new(|_| Ok(1_u64)))?;
+            Ok(*other + 1)
+        }),
+    )?;
     assert_eq!(*value, 2);
     assert_eq!(conn.state().get::<u64>(OTHER)?, Some(&1));
     Ok(())
@@ -144,7 +163,7 @@ impl PragmaExecCallbacks for ReadState {
         let state = context.state();
         let value = *state.get::<usize>(KEY)?.expect("created through the connection");
         self.0.store(value, Ordering::SeqCst);
-        state.get_or_create(OTHER, |_| Ok(value * 2))?;
+        state.get_or_create(OTHER, StateInitBuilder::new(|_| Ok(value * 2)))?;
         Ok(())
     }
 }
@@ -152,7 +171,8 @@ impl PragmaExecCallbacks for ReadState {
 #[test]
 fn test_context_and_connection_share_states() -> Result<()> {
     let (_env, conn) = open()?;
-    conn.state().get_or_create(KEY, |_| Ok(3_usize))?;
+    conn.state()
+        .get_or_create(KEY, StateInitBuilder::new(|_| Ok(3_usize)))?;
     let seen = Arc::new(AtomicUsize::new(0));
     PragmaFunctionBuilder::exec("rs_read_state", SignatureBuilder::new(), ReadState(seen.clone())).register(&conn)?;
     conn.execute("PRAGMA rs_read_state", Parameters::None)?;
@@ -215,8 +235,238 @@ fn test_raw_states() -> Result<()> {
     assert!(conn.get_state_raw(KEY)?.is_none());
 
     // The typed data of a state is behind its raw pointer too.
-    let typed = conn.state().get_or_create(KEY, |_| Ok(1_u8))?;
+    let typed = conn.state().get_or_create(KEY, StateInitBuilder::new(|_| Ok(1_u8)))?;
     assert!(!conn.get_state_raw(KEY)?.unwrap().is_null());
     assert_eq!(*typed, 1);
+    Ok(())
+}
+
+/// Records the events its hooks see, and rejects the begin events on demand.
+#[derive(Default)]
+struct Recorder {
+    events: Mutex<Vec<String>>,
+    reject_query: AtomicBool,
+    reject_transaction: AtomicBool,
+}
+
+impl Recorder {
+    fn push(&self, event: impl Into<String>) {
+        self.events.lock().unwrap().push(event.into());
+    }
+
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.events.lock().unwrap())
+    }
+}
+
+fn recording() -> StateInitBuilder<Recorder, impl FnOnce(&Context) -> Result<Recorder>> {
+    StateInitBuilder::new(|_| Ok(Recorder::default()))
+        .with_query_begin(|_, recorder| {
+            recorder.push("query_begin");
+            match recorder.reject_query.load(Ordering::SeqCst) {
+                true => Err(Error::invalid_input("query refused by the state")),
+                false => Ok(()),
+            }
+        })
+        .with_query_end(|_, recorder, error| {
+            recorder.push(error.map_or("query_end".into(), |error| format!("query_end: {error}")));
+            Ok(())
+        })
+        .with_transaction_begin(|_, recorder| {
+            recorder.push("transaction_begin");
+            match recorder.reject_transaction.load(Ordering::SeqCst) {
+                true => Err(Error::invalid_input("transaction refused by the state")),
+                false => Ok(()),
+            }
+        })
+        .with_transaction_commit(|_, recorder| {
+            recorder.push("commit");
+            Ok(())
+        })
+        .with_transaction_rollback(|_, recorder| {
+            recorder.push("rollback");
+            Ok(())
+        })
+        .with_profiling(|recorder, profile| {
+            recorder.push("profile");
+            profile.write("duckdb_neo state profile\n")
+        })
+}
+
+#[test]
+fn test_hooks_follow_queries_and_transactions() -> Result<()> {
+    let (_env, conn) = open()?;
+    let recorder = conn.state().get_or_create(KEY, recording())?;
+    assert!(recorder.take().is_empty(), "creating the state runs no hook");
+
+    conn.execute("SELECT 42", Parameters::None)?;
+    assert_eq!(
+        recorder.take(),
+        ["transaction_begin", "query_begin", "commit", "query_end"]
+    );
+
+    conn.execute("BEGIN", Parameters::None)?;
+    conn.execute("SELECT 1", Parameters::None)?;
+    conn.execute("COMMIT", Parameters::None)?;
+    let events = recorder.take();
+    assert_eq!(
+        events.iter().filter(|event| *event == "transaction_begin").count(),
+        1,
+        "{events:?}"
+    );
+    assert_eq!(
+        events.iter().filter(|event| *event == "commit").count(),
+        1,
+        "{events:?}"
+    );
+    assert_eq!(
+        events.iter().filter(|event| *event == "query_end").count(),
+        3,
+        "{events:?}"
+    );
+
+    conn.execute("BEGIN", Parameters::None)?;
+    conn.execute("ROLLBACK", Parameters::None)?;
+    let events = recorder.take();
+    assert!(
+        events.contains(&"rollback".into()) && !events.contains(&"commit".into()),
+        "{events:?}"
+    );
+
+    conn.execute("SELECT * FROM duckdb_neo_missing", Parameters::None)
+        .unwrap_err();
+    let events = recorder.take();
+    assert!(events.contains(&"rollback".into()), "{events:?}");
+    let end = events.last().expect("the query ended");
+    assert!(
+        end.starts_with("query_end: ") && end.contains("duckdb_neo_missing"),
+        "{events:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_rejecting_query_begin_fails_the_query() -> Result<()> {
+    let (_env, conn) = open()?;
+    let recorder = conn.state().get_or_create(KEY, recording())?;
+    recorder.reject_query.store(true, Ordering::SeqCst);
+
+    let error = conn.execute("SELECT 1", Parameters::None).unwrap_err();
+    assert_eq!(error.code, DuckDBError::InputInvalid);
+    assert!(error.message.contains("query refused by the state"), "{error}");
+    let events = recorder.take();
+    assert!(events.contains(&"rollback".into()), "{events:?}");
+    let end = events.last().expect("the query ended");
+    assert!(end.contains("query refused by the state"), "{events:?}");
+
+    recorder.reject_query.store(false, Ordering::SeqCst);
+    conn.execute("SELECT 1", Parameters::None)?;
+    Ok(())
+}
+
+#[test]
+fn test_rejecting_transaction_begin_rolls_back() -> Result<()> {
+    let (_env, conn) = open()?;
+    let recorder = conn.state().get_or_create(KEY, recording())?;
+    recorder.reject_transaction.store(true, Ordering::SeqCst);
+
+    let error = conn.execute("SELECT 1", Parameters::None).unwrap_err();
+    assert_eq!(error.code, DuckDBError::InputInvalid);
+    assert!(error.message.contains("transaction refused by the state"), "{error}");
+    let events = recorder.take();
+    assert!(
+        events.contains(&"rollback".into()) && !events.contains(&"commit".into()),
+        "{events:?}"
+    );
+
+    recorder.reject_transaction.store(false, Ordering::SeqCst);
+    conn.execute("SELECT 1", Parameters::None)?;
+    assert!(recorder.take().contains(&"commit".into()));
+    Ok(())
+}
+
+#[test]
+fn test_end_hook_failures_are_dropped() -> Result<()> {
+    let (_env, conn) = open()?;
+    let ends = conn.state().get_or_create(
+        KEY,
+        StateInitBuilder::new(|_| Ok(AtomicUsize::new(0)))
+            .with_query_end(|_, ends, _| {
+                ends.fetch_add(1, Ordering::SeqCst);
+                Err(Error::invalid_input("query end failed"))
+            })
+            .with_transaction_commit(|_, _| panic!("commit hook panicked"))
+            .with_transaction_rollback(|_, _| Err(Error::invalid_input("rollback failed")))
+            .with_profiling(|_, _| Err(Error::invalid_input("profile failed"))),
+    )?;
+    conn.execute("SELECT 1", Parameters::None)?;
+    conn.execute("BEGIN", Parameters::None)?;
+    conn.execute("ROLLBACK", Parameters::None)?;
+    conn.execute("EXPLAIN ANALYZE SELECT 1", Parameters::None)?;
+    assert_eq!(ends.load(Ordering::SeqCst), 4);
+    Ok(())
+}
+
+fn explain_analyze(conn: &Connection, sql: &str) -> Result<String> {
+    let mut result = conn.query(format!("EXPLAIN ANALYZE {sql}"), Parameters::None)?;
+    let mut text = String::new();
+    while let Some(chunk) = result.next_chunk()? {
+        let reader = chunk.get_vector_at::<String>(1)?.reader()?;
+        for row in 0..reader.len() {
+            text.push_str(reader.get(row)?.unwrap_or_default());
+        }
+    }
+    Ok(text)
+}
+
+#[test]
+fn test_profiling_adds_to_the_profile() -> Result<()> {
+    let (_env, conn) = open()?;
+    let recorder = conn.state().get_or_create(KEY, recording())?;
+    let profile = explain_analyze(&conn, "SELECT 42")?;
+    assert!(profile.contains("duckdb_neo state profile"), "{profile}");
+    assert!(recorder.take().contains(&"profile".into()));
+    Ok(())
+}
+
+#[test]
+fn test_hooks_of_existing_state_are_kept() -> Result<()> {
+    let (_env, conn) = open()?;
+    let state = conn.state();
+    let recorder = state.get_or_create(KEY, StateInitBuilder::new(|_| Ok(Recorder::default())))?;
+    assert!(std::ptr::eq(state.get_or_create(KEY, recording())?, recorder));
+    conn.execute("SELECT 1", Parameters::None)?;
+    assert!(
+        recorder.take().is_empty(),
+        "the later builder's hooks are dropped unused"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_hooks_see_the_state_and_stop_on_removal() -> Result<()> {
+    let (_env, conn) = open()?;
+    let drops = Arc::new(AtomicUsize::new(0));
+    let begins = Arc::new(AtomicUsize::new(0));
+    let counted = begins.clone();
+    let tracked = conn.state().get_or_create(
+        KEY,
+        StateInitBuilder::new(|_| Ok(Tracked(drops.clone()))).with_query_begin(move |context, tracked| {
+            let found = context.state().get::<Tracked>(KEY)?.expect("the state is registered");
+            assert!(std::ptr::eq(found, tracked), "the hook gets the state's data");
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }),
+    )?;
+    assert!(std::ptr::eq(conn.state().get::<Tracked>(KEY)?.unwrap(), tracked));
+    conn.execute("SELECT 1", Parameters::None)?;
+    assert_eq!(begins.load(Ordering::SeqCst), 1);
+
+    // SAFETY: `tracked` is not used afterwards.
+    unsafe { conn.state().remove(KEY) }?;
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    conn.execute("SELECT 1", Parameters::None)?;
+    assert_eq!(begins.load(Ordering::SeqCst), 1);
+    assert_eq!(Arc::strong_count(&begins), 1, "removing the state drops its hooks");
     Ok(())
 }
