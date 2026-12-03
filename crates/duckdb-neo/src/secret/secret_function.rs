@@ -7,10 +7,10 @@ use crate::raw::{FromRaw, RawExt};
 use crate::{
     Result,
     builder_helpers::OpaqueHandle,
-    connection::Context,
+    connection::{Context, FunctionRegistrar},
     error::check_api_call,
     ffi,
-    handles::{SecretFunctionBuilderHandle, SecretFunctionBuilderLink},
+    handles::SecretFunctionBuilderHandle,
     secret::Secret,
 };
 
@@ -123,8 +123,7 @@ impl<T: SecretFunctionCallbacks> SecretFunctionBuilder<T> {
         Ok(())
     }
 
-    #[allow(private_bounds)]
-    pub fn register<C: SecretFunctionBuilderLink>(self, link: &C) -> Result<()> {
+    pub fn register<C: FunctionRegistrar>(self, link: &C) -> Result<()> {
         let handle = link.create_secret_function_handle()?;
 
         self.build(&handle)?;

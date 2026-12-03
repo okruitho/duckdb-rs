@@ -15,10 +15,10 @@ use crate::{
     builder_helpers::{OpaqueHandle, callback_trampoline, get_callback_data, into_opaque, register_callback},
     check_api_call,
     column_data_collection::ColumnDataCollection,
-    connection::{Context, HasFactory},
+    connection::{Context, FunctionRegistrar, HasFactory},
     data_source::{DataSourceBuilder, DataSourceCallbacks},
     ffi,
-    handles::{CopyFunctionBuilderHandle, CopyFunctionBuilderLink},
+    handles::CopyFunctionBuilderHandle,
     logical_type::LogicalType,
     raw::RawExt,
     str_from_tuple, string_from_tuple,
@@ -342,8 +342,7 @@ impl<T: CopyToFunctionCallbacks> CopyFunctionBuilder<T> {
     }
 
     /// Register the `COPY TO` side through a connection, consuming the builder.
-    #[allow(private_bounds)]
-    pub fn register<C: CopyFunctionBuilderLink>(self, link: &C) -> Result<()> {
+    pub fn register<C: FunctionRegistrar>(self, link: &C) -> Result<()> {
         let handle = link.create_copy_function_handle()?;
         self.build(&handle)?;
 
@@ -379,10 +378,9 @@ impl<T: CopyFromFunctionCallbacks> CopyFunctionBuilder<T> {
     }
 
     /// Register the `COPY FROM` side, reading with `source`, through a connection, consuming the builder.
-    #[allow(private_bounds)]
     pub fn register_from<C, S>(self, link: &C, source: DataSourceBuilder<S>) -> Result<()>
     where
-        C: CopyFunctionBuilderLink + HasFactory,
+        C: FunctionRegistrar,
         S: DataSourceCallbacks<BindData = T::BindData>,
     {
         let handle = link.create_copy_function_handle()?;
@@ -395,10 +393,9 @@ impl<T: CopyFromFunctionCallbacks> CopyFunctionBuilder<T> {
 
 impl<T: CopyToFunctionCallbacks + CopyFromFunctionCallbacks> CopyFunctionBuilder<T> {
     /// Register both `COPY TO` and `COPY FROM`, reading with `source`, through a connection, consuming the builder.
-    #[allow(private_bounds)]
     pub fn register_to_and_from<C, S>(self, link: &C, source: DataSourceBuilder<S>) -> Result<()>
     where
-        C: CopyFunctionBuilderLink + HasFactory,
+        C: FunctionRegistrar,
         S: DataSourceCallbacks<BindData = <T as CopyFromFunctionCallbacks>::BindData>,
     {
         let handle = link.create_copy_function_handle()?;

@@ -2,10 +2,10 @@ use crate::{
     Result,
     builder_helpers::ffi_enum_redeclaration,
     check_api_call,
-    connection::FFILink,
+    connection::{FFILink, FunctionRegistrar},
     enums::TableFunctionProperty,
     ffi,
-    handles::{TableFunctionBuilderHandle, TableFunctionBuilderLink},
+    handles::TableFunctionBuilderHandle,
     operator::{OperatorBuilder, OperatorCallbacks},
     raw::RawExt,
     signature::SignatureBuilder,
@@ -99,8 +99,7 @@ impl<T: TableFunctionCallbacks, O: OperatorCallbacks<BindData = T::BindData>> Op
     }
 
     /// Register through a connection, consuming the builder.
-    #[allow(private_bounds)]
-    pub fn register<C: TableFunctionBuilderLink + FFILink>(mut self, link: &C) -> Result<()> {
+    pub fn register<C: FunctionRegistrar>(mut self, link: &C) -> Result<()> {
         let handle = link.create_table_function_handle()?;
         self.build(&handle, link)?;
 
