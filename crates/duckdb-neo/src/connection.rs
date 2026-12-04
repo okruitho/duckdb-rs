@@ -17,11 +17,12 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+use crate::api;
 use crate::{
     AsRaw, DropHandle, FromRaw, Parameters, Result,
     builder_helpers::ffi_enum_redeclaration,
     connection_options::Config,
-    error::{Error, check_api_call},
+    error::Error,
     ffi,
     instance::{Instance, InstanceHandle},
     logical_type::{LogicalType, LogicalTypeID},
@@ -104,7 +105,7 @@ impl InterruptHandle {
     pub fn interrupt(&self) -> Result<()> {
         // Upgrade once: the connection may close between a liveness check and the call.
         match self.conn.upgrade() {
-            Some(conn) => check_api_call!(ffi::duckdb_v2_connection_interrupt, conn.handle),
+            Some(conn) => api::call!(ffi::duckdb_v2_connection_interrupt, conn.handle),
             None => Ok(()),
         }
     }
@@ -195,7 +196,7 @@ pub struct Connection {
 
 impl Connection {
     pub(crate) fn new(instance: &Instance) -> Result<Self> {
-        check_api_call!(ffi::duckdb_v2_connection_create, instance.raw(), RET).map(|handle| Connection {
+        api::call!(ffi::duckdb_v2_connection_create, instance.raw(), RET).map(|handle| Connection {
             inner: Arc::new(InnerConnection { handle }),
             instance: instance.handle.clone(),
             _not_sync: PhantomData,
@@ -224,7 +225,7 @@ impl Connection {
 
     /// Access this connection's session and instance configuration.
     pub fn config(&self) -> Result<Config<'_>> {
-        check_api_call!(ffi::duckdb_v2_connection_get_config, self.raw(), RET).map(Config::new)
+        api::handle!(Config<'_>, ffi::duckdb_v2_connection_get_config, self.raw(), RET)
     }
 
     /// Execute a single statement to completion and return its changed-row count.
@@ -260,7 +261,7 @@ impl Connection {
 
     /// Request cancellation of the active query, or do nothing if idle.
     pub fn interrupt_query(&self) -> Result<()> {
-        check_api_call!(ffi::duckdb_v2_connection_interrupt, self.inner.handle)
+        api::call!(ffi::duckdb_v2_connection_interrupt, self.inner.handle)
     }
 
     /// Return an [`InterruptHandle`] that can cancel this connection's active query from another thread.
@@ -275,14 +276,18 @@ impl Connection {
     /// Profiling collects [`QueryMetrics`] and prints each query's profile. Set
     /// `enable_profiling` to `no_output` to collect metrics without printing.
     pub fn set_profiling(&self, enabled: bool) -> Result<()> {
-        check_api_call!(ffi::duckdb_v2_connection_enable_profiling, self.raw(), enabled)
+        api::call!(ffi::duckdb_v2_connection_enable_profiling, self.raw(), enabled)
     }
 
     /// Snapshot the metrics of this connection's last completed query.
     /// Returns an error while a query result is still live.
     pub fn query_metrics(&self) -> Result<QueryMetrics> {
-        check_api_call!(ffi::duckdb_v2_connection_get_query_metrics, self.raw(), RET)
-            .map(|handle| QueryMetrics { handle })
+        api::handle!(
+            QueryMetrics,
+            ffi::duckdb_v2_connection_get_query_metrics,
+            self.raw(),
+            RET
+        )
     }
 }
 
@@ -292,7 +297,7 @@ impl HasFactory for Connection {
             return Ok(factory);
         }
 
-        let factory = Factory::new(check_api_call!(ffi::duckdb_v2_connection_get_factory, self.raw(), RET)?);
+        let factory = Factory::new(api::call!(ffi::duckdb_v2_connection_get_factory, self.raw(), RET)?);
         Ok(self.factory.get_or_init(|| factory))
     }
 }
@@ -331,14 +336,14 @@ pub trait FFILink: HasFactory {
     /// Returns an error for an empty slice, `ANY`, or types with no common type.
     fn common_type(&self, logical_types: &[LogicalType]) -> Result<LogicalType> {
         let types = logical_types.iter().map(|x| x.handle).collect::<Vec<_>>();
-        check_api_call!(
+        api::handle!(
+            LogicalType,
             ffi::duckdb_v2_factory_create_common_type,
             self.factory()?.raw(),
             types.as_ptr(),
             types.len() as u64,
             RET
         )
-        .map(|handle| LogicalType { handle })
     }
 }
 
@@ -358,7 +363,7 @@ pub struct Context {
 impl Context {
     /// Access the callback's session and instance configuration.
     pub fn config(&self) -> Result<Config<'_>> {
-        check_api_call!(ffi::duckdb_v2_context_get_config, self.raw(), RET).map(Config::new)
+        api::handle!(Config<'_>, ffi::duckdb_v2_context_get_config, self.raw(), RET)
     }
 }
 
@@ -368,7 +373,7 @@ impl HasFactory for Context {
             return Ok(factory);
         }
 
-        let factory = Factory::new(check_api_call!(ffi::duckdb_v2_context_get_factory, self.raw(), RET)?);
+        let factory = Factory::new(api::call!(ffi::duckdb_v2_context_get_factory, self.raw(), RET)?);
         Ok(self.factory.get_or_init(|| factory))
     }
 }

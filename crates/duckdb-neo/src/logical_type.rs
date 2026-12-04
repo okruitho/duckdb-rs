@@ -2,11 +2,13 @@
 
 pub use crate::enums::LogicalTypeID;
 
+use crate::api;
 use crate::connection::HasFactory;
+use crate::ffi_api::non_null;
 use crate::ffi_str::DuckDBStr;
 use crate::{
-    AsRaw, DropHandle, FromRaw, Parameters, Result, check_api_call, check_api_call_string, connection::FFILink, ffi,
-    qualified_name::QualifiedName, raw::RawExt, value::Value,
+    AsRaw, DropHandle, FromRaw, Parameters, Result, connection::FFILink, ffi, qualified_name::QualifiedName,
+    raw::RawExt, value::Value,
 };
 
 /// An owned DuckDB logical type.
@@ -57,7 +59,7 @@ fn with_type_parameters<C: FFILink + ?Sized, T>(
     let names = names.map(|names| names.into_iter().map(Into::into).collect::<Vec<_>>());
     let values = parameter_values
         .iter()
-        .map(|value| value.as_value().handle)
+        .map(|value| value.as_value().raw())
         .collect::<Vec<_>>();
     let names_ptr = names
         .as_ref()
@@ -80,7 +82,8 @@ impl LogicalType {
         parameters: Parameters<'_>,
     ) -> Result<Self> {
         with_type_parameters(link, parameters, |names, values, count| {
-            check_api_call!(
+            api::handle!(
+                LogicalType,
                 ffi::duckdb_v2_factory_create_type_from_id,
                 link.factory()?.raw(),
                 type_id.into(),
@@ -89,31 +92,30 @@ impl LogicalType {
                 count,
                 RET
             )
-            .map(|handle| LogicalType { handle })
         })
     }
 
     /// Return a copy of this type named `alias`.
     pub fn with_alias<C: HasFactory + ?Sized>(&self, link: &C, alias: &str) -> Result<Self> {
-        check_api_call!(
+        api::handle!(
+            LogicalType,
             ffi::duckdb_v2_factory_create_type_with_alias,
             link.factory()?.raw(),
             self.raw(),
             &alias.into(),
             RET
         )
-        .map(|handle| LogicalType { handle })
     }
 
     /// Parse a SQL type using a connection or callback context.
     pub fn from_text<C: HasFactory + ?Sized>(link: &C, text: &str) -> Result<Self> {
-        check_api_call!(
+        api::handle!(
+            Self,
             ffi::duckdb_v2_factory_create_type_from_text,
             link.factory()?.raw(),
             &text.into(),
             RET
         )
-        .map(|handle| Self { handle })
     }
 
     /// Resolve a SQL-qualified or quoted type `name`; empty parameter names mean positional arguments.
@@ -121,7 +123,8 @@ impl LogicalType {
     pub fn create<C: FFILink + ?Sized>(link: &C, name: &str, parameters: Parameters<'_>) -> Result<Self> {
         with_type_parameters(link, parameters, |names, values, count| {
             let qname = QualifiedName::from_sql(name)?;
-            check_api_call!(
+            api::handle!(
+                LogicalType,
                 ffi::duckdb_v2_factory_create_type_from_name,
                 link.factory()?.raw(),
                 qname.raw(),
@@ -130,29 +133,28 @@ impl LogicalType {
                 count,
                 RET
             )
-            .map(|handle| LogicalType { handle })
         })
     }
 
     /// Return the logical type ID.
     pub fn id(&self) -> Result<LogicalTypeID> {
-        check_api_call!(ffi::duckdb_v2_logical_type_get_id, self.handle, RET)?.try_into()
+        api::call!(ffi::duckdb_v2_logical_type_get_id, self.handle, RET)?.try_into()
     }
 
     /// Return the alias or canonical type name.
     pub fn name(&self) -> Result<&str> {
-        check_api_call!(ffi::duckdb_v2_logical_type_get_name, self.handle, RET)
+        api::call!(ffi::duckdb_v2_logical_type_get_name, self.handle, RET)
             .map(|name| DuckDBStr::from_raw(name).as_str().unwrap_or_default())
     }
 
     /// Render the type as SQL text.
     pub fn to_text(&self) -> Result<String> {
-        check_api_call_string!(ffi::duckdb_v2_logical_type_to_text, self.handle)
+        api::string!(ffi::duckdb_v2_logical_type_to_text, self.handle)
     }
 
     /// Return the number of value parameters carried by the type.
     pub fn param_count(&self) -> Result<usize> {
-        check_api_call!(ffi::duckdb_v2_logical_type_get_param_count, self.handle, RET).map(|count| count as usize)
+        api::call!(ffi::duckdb_v2_logical_type_get_param_count, self.handle, RET).map(|count| count as usize)
     }
 
     /// Return a parameter's name, empty when positional, and owned value.
@@ -161,7 +163,7 @@ impl LogicalType {
     pub fn get_param(&self, index: usize) -> Result<(&str, Value)> {
         let mut value = std::ptr::null_mut();
 
-        let name: ffi::duckdb_v2_str = check_api_call!(
+        let name: ffi::duckdb_v2_str = api::call!(
             ffi::duckdb_v2_logical_type_get_param,
             self.handle,
             index as u64,
@@ -171,7 +173,8 @@ impl LogicalType {
 
         let name = DuckDBStr::from_raw(name).as_str().unwrap_or_default();
 
-        Ok((name, Value { handle: value }))
+        let handle = non_null(value)?;
+        Ok((name, Value { handle }))
     }
 
     /// Return all parameter names and values in declaration order.
@@ -188,7 +191,7 @@ impl LogicalType {
     }
 
     pub(crate) fn copy_handle(handle: &mut ffi::duckdb_v2_logical_type_handle) -> Result<LogicalType> {
-        check_api_call!(ffi::duckdb_v2_logical_type_copy, *handle, RET).map(|handle| LogicalType { handle })
+        api::handle!(LogicalType, ffi::duckdb_v2_logical_type_copy, *handle, RET)
     }
 }
 
@@ -215,7 +218,7 @@ impl Eq for LogicalType {}
 
 impl PartialEq for LogicalType {
     fn eq(&self, other: &Self) -> bool {
-        check_api_call!(ffi::duckdb_v2_logical_type_is_equal, self.handle, other.handle, RET)
+        api::call!(ffi::duckdb_v2_logical_type_is_equal, self.handle, other.handle, RET)
             .expect("Failed to compare logical types")
     }
 }
@@ -223,7 +226,7 @@ impl PartialEq for LogicalType {
 impl Clone for LogicalType {
     fn clone(&self) -> Self {
         let handle =
-            check_api_call!(ffi::duckdb_v2_logical_type_copy, self.handle, RET).expect("Failed to clone logical type");
+            api::call!(ffi::duckdb_v2_logical_type_copy, self.handle, RET).expect("Failed to clone logical type");
 
         LogicalType { handle }
     }

@@ -5,11 +5,11 @@
 //! All share DuckDB's [`crate::bytes::DuckDBBytes`] wire representation.
 
 use super::{DuckDBType, FromValue, ToValue};
+use crate::api;
 use crate::ffi_str::{DuckDBStr, bytes_view};
 use crate::{
     Parameters, Result,
     bytes::DuckDBBytes,
-    check_api_call,
     connection::FFILink,
     error::Error,
     ffi,
@@ -31,7 +31,7 @@ pub(crate) fn owned_bytes(raw: ffi::duckdb_v2_str) -> Result<Vec<u8>> {
 
 impl FromValue for String {
     fn _get_inner(value: &Value) -> Result<Self> {
-        let raw = check_api_call!(ffi::duckdb_v2_value_get_varchar, value.raw(), RET)?;
+        let raw = api::call!(ffi::duckdb_v2_value_get_varchar, value.raw(), RET)?;
         String::from_utf8(owned_bytes(raw)?).map_err(|_| Error::api_error("DuckDB returned invalid UTF-8"))
     }
 }
@@ -70,7 +70,7 @@ pub struct UncheckedString(pub String);
 
 impl FromValue for UncheckedString {
     fn _get_inner(value: &Value) -> Result<Self> {
-        let raw = check_api_call!(ffi::duckdb_v2_value_get_varchar, value.raw(), RET)?;
+        let raw = api::call!(ffi::duckdb_v2_value_get_varchar, value.raw(), RET)?;
         Ok(unsafe { UncheckedString(String::from_utf8_unchecked(owned_bytes(raw)?)) })
     }
 }
@@ -113,7 +113,7 @@ impl FromValue for BlobValue {
                 logical_type.to_text()?
             )));
         }
-        let raw = check_api_call!(ffi::duckdb_v2_value_get_blob, value.raw(), RET)?;
+        let raw = api::call!(ffi::duckdb_v2_value_get_blob, value.raw(), RET)?;
         Ok(Self(owned_bytes(raw)?))
     }
 }
@@ -164,7 +164,7 @@ impl FromValue for BitValue {
                 logical_type.to_text()?
             )));
         }
-        let raw = check_api_call!(ffi::duckdb_v2_value_get_blob, value.raw(), RET)?;
+        let raw = api::call!(ffi::duckdb_v2_value_get_blob, value.raw(), RET)?;
         Ok(Self(owned_bytes(raw)?))
     }
 }

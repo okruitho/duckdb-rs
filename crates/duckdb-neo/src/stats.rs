@@ -1,9 +1,10 @@
 use std::marker::PhantomData;
 
+use crate::api;
 use crate::raw::RawExt;
 use duckdb_loadable_macros::{AsRaw, FromRaw};
 
-use crate::{Result, error::check_api_call, ffi};
+use crate::{Result, ffi};
 
 /// Nullability statistics of a function argument, function result, or table column.
 ///
@@ -18,21 +19,21 @@ pub struct Stats<'a> {
 impl Stats<'_> {
     /// Whether a value can be NULL; `false` guarantees none is.
     pub fn can_have_null(&self) -> Result<bool> {
-        check_api_call!(ffi::duckdb_v2_stats_can_have_null, self.raw(), RET)
+        api::call!(ffi::duckdb_v2_stats_can_have_null, self.raw(), RET)
     }
 
     /// Whether a value can be non-NULL; `false` guarantees every value is NULL.
     pub fn can_have_valid(&self) -> Result<bool> {
-        check_api_call!(ffi::duckdb_v2_stats_can_have_valid, self.raw(), RET)
+        api::call!(ffi::duckdb_v2_stats_can_have_valid, self.raw(), RET)
     }
 
     /// Set whether a value can be non-NULL; `false` is a guarantee, while `true` is always safe.
     pub fn set_can_have_valid(&self, value: bool) -> Result<()> {
-        check_api_call!(ffi::duckdb_v2_stats_set_can_have_valid, self.raw(), value)
+        api::call!(ffi::duckdb_v2_stats_set_can_have_valid, self.raw(), value)
     }
 
     /// Set whether a value can be NULL; `false` is a guarantee, while `true` is always safe.
     pub fn set_can_have_null(&self, value: bool) -> Result<()> {
-        check_api_call!(ffi::duckdb_v2_stats_set_can_have_null, self.raw(), value)
+        api::call!(ffi::duckdb_v2_stats_set_can_have_null, self.raw(), value)
     }
 }

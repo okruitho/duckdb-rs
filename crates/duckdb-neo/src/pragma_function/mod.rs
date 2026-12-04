@@ -11,13 +11,13 @@
 //! [`BindArgument::value`](crate::bind_arguments::BindArgument::value) always folds them.
 //! Its signature cannot declare a return type.
 
+use crate::api;
 use crate::ffi;
 
 use crate::{
     Result,
     bind_arguments::BindArguments,
     builder_helpers::{OpaqueHandle, callback_trampoline, get_user_data},
-    check_api_call,
     connection::{Context, FFILink},
     handles::{PragmaFunctionBuilderHandle, PragmaFunctionBuilderLink},
     raw::RawExt,
@@ -33,7 +33,7 @@ fn query_callback<T: PragmaQueryCallbacks>(
 
     let query = T::query(user_data, context, BindArguments::new(&info))?;
 
-    check_api_call!(ffi::duckdb_v2_pragma_function_query_set_query, result, &(&query).into())
+    api::call!(ffi::duckdb_v2_pragma_function_query_set_query, result, &(&query).into())
 }
 
 fn exec_callback<T: PragmaExecCallbacks>(
@@ -109,19 +109,19 @@ impl<T: Send + Sync + 'static> PragmaFunctionBuilder<T> {
     }
 
     fn build(&mut self, handle: &PragmaFunctionBuilderHandle, link: &dyn FFILink) -> Result<()> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_pragma_function_set_name,
             handle.raw(),
             &mut (&self.name).into()
         )?;
 
-        let signature = check_api_call!(ffi::duckdb_v2_pragma_function_get_signature, handle.raw(), RET)?;
+        let signature = api::call!(ffi::duckdb_v2_pragma_function_get_signature, handle.raw(), RET)?;
 
-        let docs = check_api_call!(ffi::duckdb_v2_pragma_function_get_docs, handle.raw(), RET)?;
+        let docs = api::call!(ffi::duckdb_v2_pragma_function_get_docs, handle.raw(), RET)?;
 
         std::mem::take(&mut self.signature).build(link, &signature, &docs)?;
 
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_pragma_function_set_user_data,
             handle.raw(),
             &mut self.user_data.to_handle()
@@ -129,14 +129,14 @@ impl<T: Send + Sync + 'static> PragmaFunctionBuilder<T> {
 
         match self.callback {
             PragmaCallback::Query(callback) => {
-                check_api_call!(
+                api::call!(
                     ffi::duckdb_v2_pragma_function_set_query_callback,
                     handle.raw(),
                     callback
                 )
             }
             PragmaCallback::Exec(callback) => {
-                check_api_call!(ffi::duckdb_v2_pragma_function_set_exec_callback, handle.raw(), callback)
+                api::call!(ffi::duckdb_v2_pragma_function_set_exec_callback, handle.raw(), callback)
             }
         }
     }

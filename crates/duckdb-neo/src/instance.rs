@@ -5,8 +5,9 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
+use crate::api;
 use crate::{
-    AsRaw, DropHandle, Factory, Result, check_api_call,
+    AsRaw, DropHandle, Factory, Result,
     connection::{Connection, HasFactory},
     connection_options::Config,
     environment::{Environment, EnvironmentHandle, StorageLocation},
@@ -82,7 +83,7 @@ impl InstanceBuilder {
         let environment = environment.borrow();
         let names: Vec<ffi::duckdb_v2_str> = self.options.iter().map(|(key, _)| key.into()).collect();
         let values: Vec<ffi::duckdb_v2_str> = self.options.iter().map(|(_, value)| value.into()).collect();
-        let handle = check_api_call!(
+        let handle = api::call!(
             ffi::duckdb_v2_instance_create_with_options,
             environment.handle.handle,
             names.as_ptr(),
@@ -236,7 +237,7 @@ impl HasFactory for Instance {
             return Ok(&factory.0);
         }
 
-        let factory = Factory::new(check_api_call!(ffi::duckdb_v2_instance_get_factory, self.raw(), RET)?);
+        let factory = Factory::new(api::call!(ffi::duckdb_v2_instance_get_factory, self.raw(), RET)?);
         Ok(&self.factory.get_or_init(|| InstanceFactory(factory)).0)
     }
 }
@@ -255,10 +256,10 @@ impl Instance {
             None
         } else {
             let options = AttachOptions {
-                handle: check_api_call!(ffi::duckdb_v2_attach_options_create, self.raw(), RET)?,
+                handle: api::call!(ffi::duckdb_v2_attach_options_create, self.raw(), RET)?,
             };
             for (key, value) in &attachment.options {
-                check_api_call!(
+                api::call!(
                     ffi::duckdb_v2_attach_options_set,
                     options.handle,
                     &key.into(),
@@ -268,7 +269,7 @@ impl Instance {
             Some(options)
         };
         let alias: Option<ffi::duckdb_v2_str> = attachment.alias.as_ref().map(Into::into);
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_instance_attach,
             self.raw(),
             alias.as_ref().map_or(std::ptr::null(), |name| name as *const _),
@@ -282,13 +283,13 @@ impl Instance {
     /// Make the database attached under `name` the default for future connections.
     /// Existing connections keep their current default.
     pub fn set_default(&self, name: &str) -> Result<&Self> {
-        check_api_call!(ffi::duckdb_v2_instance_set_default, self.raw(), &(name).into())?;
+        api::call!(ffi::duckdb_v2_instance_set_default, self.raw(), &(name).into())?;
         Ok(self)
     }
 
     /// Detach the database attached as `name`, checkpointing a file database first.
     pub fn detach(&self, name: &str) -> Result<&Self> {
-        check_api_call!(ffi::duckdb_v2_instance_detach, self.raw(), &name.into())?;
+        api::call!(ffi::duckdb_v2_instance_detach, self.raw(), &name.into())?;
         Ok(self)
     }
 
@@ -299,7 +300,7 @@ impl Instance {
 
     /// Access global instance configuration; writes to the session scope return an error.
     pub fn config(&self) -> Result<Config<'_>> {
-        check_api_call!(ffi::duckdb_v2_instance_get_config, self.raw(), RET).map(Config::new)
+        api::handle!(Config<'_>, ffi::duckdb_v2_instance_get_config, self.raw(), RET)
     }
 }
 

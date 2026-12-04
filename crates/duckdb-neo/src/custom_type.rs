@@ -1,9 +1,10 @@
 //! Registration of named custom logical types.
 
+use crate::api;
 use crate::ffi;
 
 use crate::{
-    Result, check_api_call,
+    Result,
     handles::{CustomTypeBuilderHandle, CustomTypeBuilderLink},
     logical_type::LogicalType,
     raw::RawExt,
@@ -48,13 +49,13 @@ impl CustomType {
     }
 
     fn build(&self, handle: &CustomTypeBuilderHandle) -> Result<()> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_custom_type_set_base_type,
             handle.raw(),
             self.base_type.handle
         )?;
 
-        check_api_call!(ffi::duckdb_v2_custom_type_set_name, handle.raw(), &(&self.name).into(),)
+        api::call!(ffi::duckdb_v2_custom_type_set_name, handle.raw(), &(&self.name).into(),)
     }
 
     /// Register through a connection, consuming the builder and replacing any same-named type.

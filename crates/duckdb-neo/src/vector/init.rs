@@ -1,8 +1,9 @@
 //! Initialization of rows a resize exposes, so safe reads never see uninitialized storage.
 
 use super::{NativeElement, Vector, out_of_bounds};
+use crate::api;
 use crate::{
-    Result, check_api_call, ffi,
+    Result, ffi,
     logical_type::{LogicalType, LogicalTypeID},
     types::{DecimalSignature, array::array_size},
 };
@@ -59,7 +60,7 @@ impl<T: NativeElement> Vector<'_, T> {
         self.check_rows(end)?;
         match fill(self.logical_type())? {
             Fill::Zero(size) => {
-                let data = check_api_call!(ffi::duckdb_v2_vector_get_data_mutable, self.handle, RET)?.cast::<u8>();
+                let data = api::call!(ffi::duckdb_v2_vector_get_data_mutable, self.handle, RET)?.cast::<u8>();
                 // SAFETY: the rows were reserved, and zero bytes are a valid value of this physical type.
                 unsafe { data.add(start * size).write_bytes(0, (end - start) * size) };
             }
@@ -91,7 +92,7 @@ impl<T: NativeElement> Vector<'_, T> {
             return Ok(());
         }
         self.check_rows(end)?;
-        let validity = check_api_call!(ffi::duckdb_v2_vector_flat_get_validity_mutable, self.handle, RET)?;
+        let validity = api::call!(ffi::duckdb_v2_vector_flat_get_validity_mutable, self.handle, RET)?;
         // SAFETY: the mask covers every reserved row.
         unsafe { clear_bits(validity, start, end) };
         // Allocating the mask can replace the cached view's validity pointer.
@@ -101,7 +102,7 @@ impl<T: NativeElement> Vector<'_, T> {
             LogicalTypeID::List | LogicalTypeID::Map => return Ok(()),
             LogicalTypeID::Variant => {
                 for row in start..end {
-                    check_api_call!(ffi::duckdb_v2_vector_set_null, self.handle, row as u64)?;
+                    api::call!(ffi::duckdb_v2_vector_set_null, self.handle, row as u64)?;
                 }
                 return Ok(());
             }

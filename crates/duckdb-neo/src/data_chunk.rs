@@ -6,14 +6,14 @@ use std::ops::Deref;
 
 use duckdb_loadable_macros::AsRaw;
 
+use crate::api;
 use crate::connection::{Factory, HasFactory};
-use crate::error::check_api_call_no_err;
 use crate::ffi;
 use crate::links::{InstanceKeepAlive, KeepAlive};
 use crate::logical_type::LogicalType;
 use crate::vector::{Access, ChildVector, NativeElement};
 use crate::{
-    Result, check_api_call,
+    Result,
     raw::RawExt,
     vector::{Unknown, Vector},
 };
@@ -280,10 +280,10 @@ impl VectorCollection {
     pub fn row_count(&self) -> Result<usize> {
         let rows: ffi::idx_t = match self.rows {
             RowCount::Fixed(rows) => return Ok(rows),
-            RowCount::Chunk(chunk) => check_api_call!(ffi::duckdb_v2_data_chunk_get_size, chunk, RET)?,
+            RowCount::Chunk(chunk) => api::call!(ffi::duckdb_v2_data_chunk_get_size, chunk, RET)?,
             RowCount::FirstVector => match self.col_count() {
                 0 => 0,
-                _ => check_api_call!(ffi::duckdb_v2_vector_get_size, self.handles.get(0)?, RET)?,
+                _ => api::call!(ffi::duckdb_v2_vector_get_size, self.handles.get(0)?, RET)?,
             },
         };
         Ok(rows as usize)
@@ -306,7 +306,7 @@ impl VectorCollection {
         for i in 0..self.col_count() {
             let chunk_handle = chunk.get_vector_handle_at(i);
 
-            check_api_call!(ffi::duckdb_v2_vector_reference, chunk_handle, self.handles.get(i)?)?;
+            api::call!(ffi::duckdb_v2_vector_reference, chunk_handle, self.handles.get(i)?)?;
         }
         Ok(chunk)
     }
@@ -407,7 +407,7 @@ struct ChunkOwner {
 
 impl Drop for ChunkOwner {
     fn drop(&mut self) {
-        check_api_call_no_err!(ffi::duckdb_v2_data_chunk_destroy, &mut self.handle).unwrap();
+        api::call_no_err!(ffi::duckdb_v2_data_chunk_destroy, &mut self.handle).unwrap();
     }
 }
 
@@ -440,7 +440,7 @@ impl DataChunk<'static> {
     /// Create a chunk without a keep-alive; the caller must not let it outlive the factory's instance.
     pub(crate) fn allocate(factory: &Factory, types: &[LogicalType], writable: bool) -> Result<Self> {
         let type_handles = types.iter().map(|lt| lt.handle).collect::<Vec<_>>();
-        let handle = check_api_call!(
+        let handle = api::call!(
             ffi::duckdb_v2_data_chunk_create,
             factory.raw(),
             type_handles.as_ptr(),
@@ -464,15 +464,10 @@ impl<'a> DataChunk<'a> {
     }
 
     fn wrap(handle: ffi::duckdb_v2_data_chunk_handle, is_writable: bool, owner: Option<ChunkOwner>) -> Result<Self> {
-        let count: ffi::idx_t = check_api_call!(ffi::duckdb_v2_data_chunk_get_vector_count, handle, RET)?;
+        let count: ffi::idx_t = api::call!(ffi::duckdb_v2_data_chunk_get_vector_count, handle, RET)?;
         let mut handles = Vec::with_capacity(count as usize);
         for index in 0..count {
-            handles.push(check_api_call!(
-                ffi::duckdb_v2_data_chunk_get_vector,
-                handle,
-                index,
-                RET
-            )?);
+            handles.push(api::call!(ffi::duckdb_v2_data_chunk_get_vector, handle, index, RET)?);
         }
         let access = if is_writable {
             Access::Writable
@@ -497,7 +492,7 @@ impl<'a> DataChunk<'a> {
 
     /// Return the maximum number of rows the chunk can hold.
     pub fn capacity(&self) -> Result<usize> {
-        check_api_call!(ffi::duckdb_v2_data_chunk_get_capacity, self.raw(), RET).map(|x| x as usize)
+        api::call!(ffi::duckdb_v2_data_chunk_get_capacity, self.raw(), RET).map(|x| x as usize)
     }
 
     /// Return the number of rows shared by the chunk's vectors.
@@ -592,7 +587,7 @@ impl<'a> DataChunk<'a> {
     /// The copy keeps its instance alive under the same rules as [`DataChunk::create`].
     #[allow(private_bounds)]
     pub fn copy<C: HasFactory + InstanceKeepAlive>(&self, link: &C) -> Result<DataChunk<'static>> {
-        let handle = check_api_call!(ffi::duckdb_v2_data_chunk_copy, link.factory()?.raw(), self.handle, RET)?;
+        let handle = api::call!(ffi::duckdb_v2_data_chunk_copy, link.factory()?.raw(), self.handle, RET)?;
         Ok(DataChunk::new(handle, true)?.keep_alive(link))
     }
 
@@ -600,7 +595,7 @@ impl<'a> DataChunk<'a> {
     /// Writability is kept. On a borrowed chunk, such as a callback's output, this discards its rows.
     pub fn clear(&mut self) -> Result<()> {
         self.evict_cached();
-        check_api_call!(ffi::duckdb_v2_data_chunk_clear, self.handle)
+        api::call!(ffi::duckdb_v2_data_chunk_clear, self.handle)
     }
 }
 
@@ -735,7 +730,7 @@ mod tests {
             let mut children = list.children_mut().unwrap();
             let child = children.get_vector_at_mut::<i64>(0)?;
             // DuckDB can hand out OTHER children, e.g. FSST fields; the safe API cannot make one.
-            crate::check_api_call!(crate::ffi::duckdb_v2_vector_make_sequence, child.handle, 10, 1, 2)?;
+            crate::api::call!(crate::ffi::duckdb_v2_vector_make_sequence, child.handle, 10, 1, 2)?;
         }
 
         // The rows themselves stay readable; reading the elements needs the child flattened.

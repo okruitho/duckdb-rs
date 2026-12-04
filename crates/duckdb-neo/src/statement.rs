@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
+use crate::api;
 use crate::column_data_collection::ColumnDataCollection;
 use crate::ffi_str::DuckDBStr;
 use crate::{
-    AsRaw, DropHandle, FromRaw, Parameters, Result, check_api_call,
+    AsRaw, DropHandle, FromRaw, Parameters, Result,
     connection::Connection,
     error::Error,
     ffi,
@@ -97,14 +98,14 @@ impl Statements {
         let query_str =
             std::ffi::CString::new(sql).map_err(|_| Error::invalid_input("SQL string contains a NUL byte"))?;
 
-        check_api_call!(
+        api::handle!(
+            Statements,
             ffi::duckdb_v2_parse_sql,
             conn.raw(),
             query_str.as_ptr(),
             invalidate,
             RET
         )
-        .map(|handle| Statements { handle })
     }
 }
 
@@ -113,7 +114,7 @@ impl Iterator for Statements {
 
     fn next(&mut self) -> Option<Self::Item> {
         let stmt_handle: ffi::duckdb_v2_sql_statement_handle =
-            match check_api_call!(ffi::duckdb_v2_statement_iterator_next, self.handle, RET) {
+            match api::call!(ffi::duckdb_v2_statement_iterator_next, self.handle, RET) {
                 Ok(handle) => handle,
                 Err(e) => return Some(Err(e)),
             };
@@ -154,7 +155,7 @@ impl<'a> Statement<'a> {
     pub fn bind(&self, conn: &Connection) -> Result<SchemaBind> {
         let mut out_parameters = std::ptr::null_mut();
 
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_statement_bind,
             conn.raw(),
             self.handle,
@@ -184,7 +185,7 @@ impl<'a> Statement<'a> {
             .as_ref()
             .map(|x| x.iter().map(|x| x.into()).collect::<Vec<_>>());
 
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_statement_add_collection,
             self.raw(),
             &name,
@@ -199,7 +200,7 @@ impl<'a> Statement<'a> {
 
     fn prepare_params<'p>(conn: &Connection, params: Parameters<'p>) -> Result<ParameterBuffers<'p>> {
         let (names, values) = params.into_values(conn)?;
-        let handles = values.iter().map(|value| value.as_value().handle).collect();
+        let handles = values.iter().map(|value| value.as_value().raw()).collect();
         let names = names.map(|names| names.iter().map(|name| (*name).into()).collect());
 
         Ok(ParameterBuffers {
@@ -219,7 +220,7 @@ impl<'a> Statement<'a> {
     {
         let params = Self::prepare_params(conn, params)?;
 
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_statement_execute,
             conn.raw(),
             self.handle,
@@ -247,7 +248,7 @@ impl<'a> Statement<'a> {
     {
         let params = Self::prepare_params(conn, params)?;
 
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_statement_execute_arrow,
             conn.raw(),
             self.handle,
@@ -268,7 +269,7 @@ impl<'a> Statement<'a> {
     where
         'a: 'conn,
     {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_prepared_statement_create,
             conn.raw(),
             self.handle,
@@ -287,19 +288,19 @@ impl<'a> Statement<'a> {
     /// Includes the trailing terminator and whitespace, but excludes whitespace
     /// and comments before the first token.
     pub fn get_text(&self) -> Result<&str> {
-        check_api_call!(ffi::duckdb_v2_sql_statement_get_text, self.handle, RET)
+        api::call!(ffi::duckdb_v2_sql_statement_get_text, self.handle, RET)
             .map(|x| DuckDBStr::from_raw(x).as_str().unwrap_or_default())
     }
 
     /// Return the statement type as classified by the parser, before execution-time rewrites.
     pub fn get_type(&self) -> Result<StatementType> {
-        let val = check_api_call!(ffi::duckdb_v2_sql_statement_get_type, self.handle, RET)?;
+        let val = api::call!(ffi::duckdb_v2_sql_statement_get_type, self.handle, RET)?;
         val.try_into()
     }
 
     /// Return the number of distinct parameters found by the parser, counting repeated uses once.
     pub fn parameter_count(&self) -> Result<usize> {
-        check_api_call!(ffi::duckdb_v2_sql_statement_get_parameter_count, self.handle, RET).map(|x| x as usize)
+        api::call!(ffi::duckdb_v2_sql_statement_get_parameter_count, self.handle, RET).map(|x| x as usize)
     }
 
     /// Return the parameter's binding key at the zero-based index in binding order.
@@ -307,7 +308,7 @@ impl<'a> Statement<'a> {
     /// Keys omit the `$` prefix: `"1"` for `$1`, or `"name"` for `$name`.
     /// Positional keys may have gaps.
     pub fn parameter_name(&self, index: usize) -> Result<&str> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_sql_statement_get_parameter_name,
             self.handle,
             index as u64,
@@ -344,11 +345,11 @@ impl<'a> PreparedStatement<'a> {
         let (param_names, param_values) = parameters.into_values(self.connection)?;
         let param_values = param_values
             .iter()
-            .map(|value| value.as_value().handle)
+            .map(|value| value.as_value().raw())
             .collect::<Vec<_>>();
         let param_names = param_names.map(|x| x.iter().map(|s| (*s).into()).collect::<Vec<ffi::duckdb_v2_str>>());
 
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_prepared_statement_execute,
             self.handle,
             param_names.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
@@ -367,11 +368,11 @@ impl<'a> PreparedStatement<'a> {
         let (param_names, param_values) = parameters.into_values(self.connection)?;
         let param_values = param_values
             .iter()
-            .map(|value| value.as_value().handle)
+            .map(|value| value.as_value().raw())
             .collect::<Vec<_>>();
         let param_names = param_names.map(|x| x.iter().map(|s| (*s).into()).collect::<Vec<ffi::duckdb_v2_str>>());
 
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_prepared_statement_execute_arrow,
             self.handle,
             param_names.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
@@ -385,7 +386,7 @@ impl<'a> PreparedStatement<'a> {
 
     /// Return whether executions reuse the compiled plan.
     pub fn reuses_plan(&self) -> Result<bool> {
-        check_api_call!(ffi::duckdb_v2_prepared_statement_reuses_plan, self.handle, RET)
+        api::call!(ffi::duckdb_v2_prepared_statement_reuses_plan, self.handle, RET)
     }
 }
 

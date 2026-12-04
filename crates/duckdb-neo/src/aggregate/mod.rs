@@ -13,6 +13,7 @@ use std::{
     panic::AssertUnwindSafe,
 };
 
+use crate::api;
 use crate::{
     builder_helpers::{ArgCount, callback_trampoline},
     ffi,
@@ -27,7 +28,6 @@ use crate::{
     Error, Result,
     bind_arguments::BindArguments,
     builder_helpers::{OpaqueHandle, get_bind_data, get_user_data, into_opaque_eq, register_callback},
-    check_api_call,
     connection::{Context, FFILink},
     data_chunk::{RowCount, VectorCollection},
     enums::AggregateFunctionProperty,
@@ -49,7 +49,7 @@ impl<'a> ReturnTypeHandle<'a> {
     /// type from its bound arguments. DuckDB copies the returned logical
     /// type, and the override is valid only during binding.
     pub fn override_return(&self, return_type: LogicalType) -> Result<()> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_aggregate_function_bind_set_return_type,
             *self.handle,
             return_type.raw()
@@ -169,7 +169,7 @@ fn bind_callback<T: AggregateCallbacks>(
 
     let result = T::bind(user_data, context, arguments, ReturnTypeHandle { handle: &result })?;
 
-    check_api_call!(
+    api::call!(
         ffi::duckdb_v2_function_bind_set_bind_data,
         info,
         &mut into_opaque_eq(result)
@@ -202,7 +202,7 @@ fn size_callback<T: AggregateCallbacks>(info: ffi::duckdb_v2_aggregate_function_
     // Window operators place states `size` bytes apart, so it must keep them aligned.
     let size = size.next_multiple_of(8);
 
-    check_api_call!(ffi::duckdb_v2_aggregate_function_size_set_state_size, info, size as u64)
+    api::call!(ffi::duckdb_v2_aggregate_function_size_set_state_size, info, size as u64)
 }
 
 unsafe extern "C" fn init_callback<T: AggregateCallbacks>(
@@ -216,9 +216,9 @@ unsafe extern "C" fn init_callback<T: AggregateCallbacks>(
         let user_data = get_user_data!(ffi::duckdb_v2_aggregate_function_init_get_user_data, info);
         let bind_data = get_bind_data!(ffi::duckdb_v2_aggregate_function_init_get_bind_data, info);
 
-        let state_count = check_api_call!(ffi::duckdb_v2_aggregate_function_init_get_state_count, info, RET)?;
+        let state_count = api::call!(ffi::duckdb_v2_aggregate_function_init_get_state_count, info, RET)?;
 
-        let states_ptr = check_api_call!(ffi::duckdb_v2_aggregate_function_init_get_states, info, RET)?;
+        let states_ptr = api::call!(ffi::duckdb_v2_aggregate_function_init_get_states, info, RET)?;
 
         // SAFETY: DuckDB supplies state_count allocated state pointers for this callback.
         let states: &[*mut T::StateItem] =
@@ -252,10 +252,10 @@ fn update_callback<T: AggregateCallbacks>(info: ffi::duckdb_v2_aggregate_functio
 
     let bind_data = get_bind_data!(ffi::duckdb_v2_aggregate_function_update_get_bind_data, info);
 
-    let row_count = check_api_call!(ffi::duckdb_v2_aggregate_function_update_get_row_count, info, RET)? as usize;
+    let row_count = api::call!(ffi::duckdb_v2_aggregate_function_update_get_row_count, info, RET)? as usize;
 
     let arg_count = ArgCount::from_func(|pf, pv, nf, nv| {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_aggregate_function_update_get_arg_count,
             info,
             pf,
@@ -276,7 +276,7 @@ fn update_callback<T: AggregateCallbacks>(info: ffi::duckdb_v2_aggregate_functio
         )
     };
 
-    let states_ptr = check_api_call!(ffi::duckdb_v2_aggregate_function_update_get_states, info, RET)?;
+    let states_ptr = api::call!(ffi::duckdb_v2_aggregate_function_update_get_states, info, RET)?;
 
     // SAFETY: DuckDB supplies row_count state pointers valid for this callback.
     let states_slice: &[*mut T::StateItem] = unsafe { state_slice(states_ptr as *const *mut T::StateItem, row_count) };
@@ -288,7 +288,7 @@ fn update_callback<T: AggregateCallbacks>(info: ffi::duckdb_v2_aggregate_functio
 }
 
 fn update_arg(info: *mut std::ffi::c_void, index: usize) -> Result<ffi::duckdb_v2_vector_handle> {
-    check_api_call!(
+    api::call!(
         ffi::duckdb_v2_aggregate_function_update_get_arg,
         info.cast(),
         index as u64,
@@ -301,11 +301,11 @@ fn combine_callback<T: AggregateCallbacks>(info: ffi::duckdb_v2_aggregate_functi
 
     let bind_data = get_bind_data!(ffi::duckdb_v2_aggregate_function_combine_get_bind_data, info);
 
-    let count: u64 = check_api_call!(ffi::duckdb_v2_aggregate_function_combine_get_state_count, info, RET)?;
+    let count: u64 = api::call!(ffi::duckdb_v2_aggregate_function_combine_get_state_count, info, RET)?;
 
-    let source_ptr = check_api_call!(ffi::duckdb_v2_aggregate_function_combine_get_sources, info, RET)?;
+    let source_ptr = api::call!(ffi::duckdb_v2_aggregate_function_combine_get_sources, info, RET)?;
 
-    let target_ptr = check_api_call!(ffi::duckdb_v2_aggregate_function_combine_get_targets, info, RET)?;
+    let target_ptr = api::call!(ffi::duckdb_v2_aggregate_function_combine_get_targets, info, RET)?;
 
     // SAFETY: DuckDB supplies count source state pointers valid for this callback.
     let source_slice: &[*mut T::StateItem] =
@@ -331,20 +331,19 @@ fn finalize_callback<T: AggregateCallbacks>(
 
     let bind_data = get_bind_data!(ffi::duckdb_v2_aggregate_function_finalize_get_bind_data, info);
 
-    let count: u64 = check_api_call!(ffi::duckdb_v2_aggregate_function_finalize_get_state_count, info, RET)?;
+    let count: u64 = api::call!(ffi::duckdb_v2_aggregate_function_finalize_get_state_count, info, RET)?;
 
     let states_ptr: *mut *mut std::ffi::c_void =
-        check_api_call!(ffi::duckdb_v2_aggregate_function_finalize_get_states, info, RET)?;
+        api::call!(ffi::duckdb_v2_aggregate_function_finalize_get_states, info, RET)?;
 
     // SAFETY: DuckDB lends count initialized, aligned states for shared access during finalization.
     let states: &[&T::StateItem] = unsafe { state_slice(states_ptr as *const &T::StateItem, count as usize) };
 
-    let result_vector_handle = check_api_call!(ffi::duckdb_v2_aggregate_function_finalize_get_result, info, RET)?;
+    let result_vector_handle = api::call!(ffi::duckdb_v2_aggregate_function_finalize_get_result, info, RET)?;
 
     let mut result_vector = Vector::from_handle(&result_vector_handle, Access::Writable)?;
 
-    let result_offset =
-        check_api_call!(ffi::duckdb_v2_aggregate_function_finalize_get_result_offset, info, RET)? as usize;
+    let result_offset = api::call!(ffi::duckdb_v2_aggregate_function_finalize_get_result_offset, info, RET)? as usize;
 
     // Window operators finalize into a result vector whose size they set
     // only afterwards, so grow it to cover the rows written here.
@@ -366,10 +365,10 @@ fn drop_states<T>(states: &States<'_, T>) {
 }
 
 fn drop_callback<T: AggregateCallbacks>(info: ffi::duckdb_v2_aggregate_function_destroy_info_handle) -> Result<()> {
-    let states_count: u64 = check_api_call!(ffi::duckdb_v2_aggregate_function_destroy_get_state_count, info, RET)?;
+    let states_count: u64 = api::call!(ffi::duckdb_v2_aggregate_function_destroy_get_state_count, info, RET)?;
 
     let states_ptr: *mut *mut std::ffi::c_void =
-        check_api_call!(ffi::duckdb_v2_aggregate_function_destroy_get_states, info, RET)?;
+        api::call!(ffi::duckdb_v2_aggregate_function_destroy_get_states, info, RET)?;
 
     // SAFETY: DuckDB supplies states_count state pointers valid for this callback.
     let states: &[*mut T::StateItem] =
@@ -388,10 +387,10 @@ fn destroy_callback<T: AggregateDestroyCallbacks>(
 
     let bind_data = get_bind_data!(ffi::duckdb_v2_aggregate_function_destroy_get_bind_data, info);
 
-    let states_count: u64 = check_api_call!(ffi::duckdb_v2_aggregate_function_destroy_get_state_count, info, RET)?;
+    let states_count: u64 = api::call!(ffi::duckdb_v2_aggregate_function_destroy_get_state_count, info, RET)?;
 
     let states_ptr: *mut *mut std::ffi::c_void =
-        check_api_call!(ffi::duckdb_v2_aggregate_function_destroy_get_states, info, RET)?;
+        api::call!(ffi::duckdb_v2_aggregate_function_destroy_get_states, info, RET)?;
 
     // SAFETY: DuckDB supplies states_count state pointers valid for this callback.
     let states: &[*mut T::StateItem] =
@@ -416,12 +415,12 @@ fn stats_callback<T: AggregateStatsCallbacks>(
     let user_data = get_user_data!(ffi::duckdb_v2_aggregate_function_stats_get_user_data, info);
     let bind_data = get_bind_data!(ffi::duckdb_v2_aggregate_function_stats_get_bind_data, info);
 
-    let stats = check_api_call!(ffi::duckdb_v2_aggregate_function_stats_get_result_stats, info, RET)
+    let stats = api::call!(ffi::duckdb_v2_aggregate_function_stats_get_result_stats, info, RET)
         // SAFETY: DuckDB keeps the result statistics alive until this callback returns.
         .map(|handle| unsafe { Stats::from_raw(handle) })?;
 
     let arg_counts = ArgumentCounts::from_func(|pf, pv, nf, nv| {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_aggregate_function_stats_get_arg_count,
             info,
             pf,
@@ -432,7 +431,7 @@ fn stats_callback<T: AggregateStatsCallbacks>(
     })?;
 
     let arg_col_stats_fn = |index: usize| {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_aggregate_function_stats_get_arg_stats,
             info,
             index as u64,
@@ -491,20 +490,20 @@ impl<T: AggregateCallbacks> AggregateFunctionBuilder<T> {
     }
 
     fn build(&mut self, handle: &AggregateFunctionBuilderHandle, link: &dyn FFILink) -> Result<()> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_aggregate_function_set_name,
             handle.raw(),
             &mut (&self.name).into()
         )?;
 
-        let signature = check_api_call!(ffi::duckdb_v2_aggregate_function_get_signature, handle.raw(), RET)?;
+        let signature = api::call!(ffi::duckdb_v2_aggregate_function_get_signature, handle.raw(), RET)?;
 
-        let docs = check_api_call!(ffi::duckdb_v2_aggregate_function_get_docs, handle.raw(), RET)?;
+        let docs = api::call!(ffi::duckdb_v2_aggregate_function_get_docs, handle.raw(), RET)?;
 
         std::mem::take(&mut self.signature).build(link, &signature, &docs)?;
 
         for (key, value) in &self.properties {
-            check_api_call!(
+            api::call!(
                 ffi::duckdb_v2_aggregate_function_set_property,
                 handle.raw(),
                 *key,
@@ -512,7 +511,7 @@ impl<T: AggregateCallbacks> AggregateFunctionBuilder<T> {
             )?;
         }
 
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_aggregate_function_set_user_data,
             handle.raw(),
             &mut self.user_data.to_handle()
@@ -529,7 +528,7 @@ impl<T: AggregateCallbacks> AggregateFunctionBuilder<T> {
             exec = bind_callback,
         }?;
 
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_aggregate_function_set_init_callback,
             handle.raw(),
             Some(init_callback::<T>)
@@ -572,7 +571,7 @@ impl<T: AggregateCallbacks> AggregateFunctionBuilder<T> {
         }?;
 
         if self.destroy_callback.is_some() {
-            check_api_call!(
+            api::call!(
                 ffi::duckdb_v2_aggregate_function_set_destroy_callback,
                 handle.raw(),
                 self.destroy_callback
@@ -580,7 +579,7 @@ impl<T: AggregateCallbacks> AggregateFunctionBuilder<T> {
         }
 
         if self.stats_callback.is_some() {
-            check_api_call!(
+            api::call!(
                 ffi::duckdb_v2_aggregate_function_set_stats_callback,
                 handle.raw(),
                 self.stats_callback

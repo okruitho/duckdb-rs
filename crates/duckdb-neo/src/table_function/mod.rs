@@ -13,6 +13,7 @@
 
 use std::{any::Any, num::NonZeroUsize};
 
+use crate::api;
 use crate::ffi;
 
 use crate::stats::Stats;
@@ -23,7 +24,6 @@ use crate::{
         OpaqueHandle, callback_trampoline, ffi_enum_redeclaration, get_bind_data, get_global_state, get_local_state,
         get_user_data, into_opaque, register_callback,
     },
-    check_api_call,
     connection::{Context, FFILink},
     data_chunk::DataChunk,
     expression::Expression,
@@ -49,7 +49,7 @@ pub struct BindFunctionHandle<'a>(&'a ffi::duckdb_v2_table_function_bind_info_ha
 impl<'a> BindFunctionHandle<'a> {
     /// Append a result column in declaration order.
     pub fn add_result_column(&self, name: &str, logical_type: &LogicalType) -> Result<()> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_bind_add_result_column,
             *self.0,
             &name.into(),
@@ -60,7 +60,7 @@ impl<'a> BindFunctionHandle<'a> {
     /// Hint the output row count to the optimizer; a different actual count is not an error.
     /// Setting `is_exact` also makes the estimate an upper bound.
     pub fn set_cardinality(&self, cardinality: usize, is_exact: bool) -> Result<()> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_bind_set_cardinality,
             *self.0,
             cardinality as u64,
@@ -71,7 +71,7 @@ impl<'a> BindFunctionHandle<'a> {
     /// Set output ordering; defaults to [`OrderPreservation::Insertion`].
     /// [`OrderPreservation::None`] allows parallel output without a partition-data callback.
     pub fn set_order(&self, order: OrderPreservation) -> Result<()> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_bind_set_order_preservation,
             *self.0,
             order.into()
@@ -90,7 +90,7 @@ fn bind_callback<T: TableFunctionCallbacks>(
 
     let bind_data = T::bind(user_data, context, arguments, BindFunctionHandle(&result))?;
 
-    check_api_call!(
+    api::call!(
         ffi::duckdb_v2_function_bind_set_bind_data,
         info,
         &mut into_opaque(bind_data)
@@ -109,14 +109,14 @@ pub struct ExecColumnInfo<'a> {
 impl<'a> ExecColumnInfo<'a> {
     /// Return the number of columns the scan produces.
     pub fn count(&self) -> Result<usize> {
-        check_api_call!(ffi::duckdb_v2_table_function_exec_get_column_count, *self.handle, RET).map(|x| x as usize)
+        api::call!(ffi::duckdb_v2_table_function_exec_get_column_count, *self.handle, RET).map(|x| x as usize)
     }
 
     /// Return the index of the declared column that the scan's column at `index` stands for.
     ///
     /// Fails if `index` is out of bounds.
     pub fn get_column_index(&self, index: usize) -> Result<usize> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_exec_get_column_index,
             *self.handle,
             index as u64,
@@ -138,7 +138,7 @@ fn exec_callback<T: TableFunctionCallbacks>(
     let local_state = get_local_state!(ffi::duckdb_v2_table_function_exec_get_local_state, info);
 
     let mut output_chunk = DataChunk::borrowed(
-        check_api_call!(ffi::duckdb_v2_table_function_exec_get_output_chunk, info, RET)?,
+        api::call!(ffi::duckdb_v2_table_function_exec_get_output_chunk, info, RET)?,
         true,
     )?;
 
@@ -171,8 +171,8 @@ impl<'a> InitColumnData<'a> {
     /// Return the number of columns the scan produces.
     pub fn count(&self) -> Result<usize> {
         let column_count = match self.handle {
-            Local(handle) => check_api_call!(ffi::duckdb_v2_table_function_init_local_get_column_count, *handle, RET),
-            Global(handle) => check_api_call!(ffi::duckdb_v2_table_function_init_global_get_column_count, *handle, RET),
+            Local(handle) => api::call!(ffi::duckdb_v2_table_function_init_local_get_column_count, *handle, RET),
+            Global(handle) => api::call!(ffi::duckdb_v2_table_function_init_global_get_column_count, *handle, RET),
         }?;
 
         Ok(column_count as usize)
@@ -181,13 +181,13 @@ impl<'a> InitColumnData<'a> {
     /// Map a projected position to its bind-declared result-column index.
     pub fn get_column_index(&self, projected_index: usize) -> Result<usize> {
         let original_index = match self.handle {
-            Local(handle) => check_api_call!(
+            Local(handle) => api::call!(
                 ffi::duckdb_v2_table_function_init_local_get_column_index,
                 *handle,
                 projected_index as u64,
                 RET
             ),
-            Global(handle) => check_api_call!(
+            Global(handle) => api::call!(
                 ffi::duckdb_v2_table_function_init_global_get_column_index,
                 *handle,
                 projected_index as u64,
@@ -208,7 +208,7 @@ pub struct PushdownData<'a> {
 impl<'a> PushdownData<'a> {
     /// Return the number of columns in the pushdown-time column list.
     pub fn count(&self) -> Result<usize> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_filter_pushdown_get_column_count,
             *self.handle,
             RET
@@ -218,7 +218,7 @@ impl<'a> PushdownData<'a> {
 
     /// Map a pushdown-time position to its bind-declared column index.
     pub fn get_column_index(&self, projected_index: usize) -> Result<usize> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_filter_pushdown_get_column_index,
             *self.handle,
             projected_index as u64,
@@ -229,7 +229,7 @@ impl<'a> PushdownData<'a> {
 
     /// Return the number of filter predicates offered for pushdown, combined with `AND`.
     pub fn filter_count(&self) -> Result<usize> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_filter_pushdown_get_filter_count,
             *self.handle,
             RET
@@ -239,7 +239,7 @@ impl<'a> PushdownData<'a> {
 
     /// Borrow the bound boolean filter expression at `index` for the duration of the callback.
     pub fn filter(&self, index: usize) -> Result<Expression<'a>> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_filter_pushdown_get_filter,
             *self.handle,
             index as u64,
@@ -256,7 +256,7 @@ impl<'a> PushdownData<'a> {
     /// DuckDB stops applying accepted filters, so every emitted row must satisfy
     /// them. Unaccepted filters remain enforced by DuckDB.
     pub fn accept_pushdown(&self, index: usize) -> Result<()> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_filter_pushdown_accept,
             *self.handle,
             index as u64
@@ -282,7 +282,7 @@ fn init_global_callback<T: TableFunctionCallbacks>(
     )?;
 
     if let Some(global_state) = global_state {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_init_global_set_global_state,
             info,
             &mut into_opaque(global_state)
@@ -290,7 +290,7 @@ fn init_global_callback<T: TableFunctionCallbacks>(
     }
 
     if let Some(max_threads) = max_threads {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_init_global_set_max_threads,
             info,
             max_threads.get() as u64
@@ -318,7 +318,7 @@ fn init_local_callback<T: TableFunctionCallbacks>(
     )?;
 
     if let Some(local_state) = local_state {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_init_local_set_local_state,
             info,
             &mut into_opaque(local_state)
@@ -338,7 +338,7 @@ fn progress_callback<T: TableFunctionCallbacks>(
     let global_state = get_global_state!(ffi::duckdb_v2_table_function_progress_get_global_state, info);
 
     if let Some(progress) = T::progress(user_data, context, bind_data, global_state)? {
-        check_api_call!(ffi::duckdb_v2_table_function_progress_set_progress, info, progress)?
+        api::call!(ffi::duckdb_v2_table_function_progress_set_progress, info, progress)?
     }
 
     Ok(())
@@ -378,7 +378,7 @@ fn claim_batch_callback<T: TableClaimBatchCallbacks>(
 
     let result = T::claim_batch(user_data, context, bind_data, local_state, global_state)?;
 
-    check_api_call!(ffi::duckdb_v2_table_function_claim_batch_set_claimed, info, result)
+    api::call!(ffi::duckdb_v2_table_function_claim_batch_set_claimed, info, result)
 }
 
 fn stats_callback<T: TableStatsCallbacks>(
@@ -389,12 +389,12 @@ fn stats_callback<T: TableStatsCallbacks>(
     let bind_data = get_bind_data!(ffi::duckdb_v2_table_function_stats_get_bind_data, info)
         .ok_or_else(|| Error::api_error("Table function bind data not set"))?;
 
-    let stats = check_api_call!(ffi::duckdb_v2_table_function_stats_get_result_stats, info, RET)
+    let stats = api::call!(ffi::duckdb_v2_table_function_stats_get_result_stats, info, RET)
         // SAFETY: DuckDB keeps the result statistics alive until this callback returns.
         .map(|handle| unsafe { Stats::from_raw(handle) })?;
 
     let column_index =
-        check_api_call!(ffi::duckdb_v2_table_function_stats_get_column_index, info, RET).map(|x| x as usize)?;
+        api::call!(ffi::duckdb_v2_table_function_stats_get_column_index, info, RET).map(|x| x as usize)?;
 
     T::stats(user_data, context, bind_data, &stats, column_index)
 }
@@ -426,7 +426,7 @@ pub struct PartitionData<'a> {
 impl<'a> PartitionData<'a> {
     /// Return whether a downstream operator needs this batch's ordering position.
     pub fn requires_batch_index(&self) -> Result<bool> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_partition_data_requires_batch_index,
             *self.handle,
             RET
@@ -438,7 +438,7 @@ impl<'a> PartitionData<'a> {
     /// When true, call [`set_partition_value`](Self::set_partition_value) once
     /// for every index below [`count`](Self::count).
     pub fn requires_partition_columns(&self) -> Result<bool> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_partition_data_requires_partition_columns,
             *self.handle,
             RET
@@ -449,7 +449,7 @@ impl<'a> PartitionData<'a> {
     ///
     /// Zero when [`requires_partition_columns`](Self::requires_partition_columns) is false.
     pub fn count(&self) -> Result<usize> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_partition_data_get_partition_column_count,
             *self.handle,
             RET
@@ -459,7 +459,7 @@ impl<'a> PartitionData<'a> {
 
     /// Map a requested partitioning column to its bind-declared column index.
     pub fn get_column_index(&self, partition_index: usize) -> Result<usize> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_partition_data_get_partition_column_index,
             *self.handle,
             partition_index as u64,
@@ -476,11 +476,11 @@ impl<'a> PartitionData<'a> {
     /// index, so [`TablePartitioningCallbacks::partition_data`] must return a new
     /// index whenever these values change.
     pub fn set_partition_value(&self, partition_index: usize, value: &Value) -> Result<()> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_partition_data_set_partition_value,
             *self.handle,
             partition_index as u64,
-            value.handle
+            value.raw()
         )
     }
 }
@@ -494,7 +494,7 @@ pub struct PartitioningData<'a> {
 impl<'a> PartitioningData<'a> {
     /// Return the number of columns in the candidate column set.
     pub fn count(&self) -> Result<usize> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_partitioning_get_partition_column_count,
             *self.handle,
             RET
@@ -504,7 +504,7 @@ impl<'a> PartitioningData<'a> {
 
     /// Map a candidate column to its bind-declared column index.
     pub fn get_column_index(&self, partition_index: usize) -> Result<usize> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_partitioning_get_partition_column_index,
             *self.handle,
             partition_index as u64,
@@ -535,7 +535,7 @@ fn partition_data_callback<T: TablePartitioningCallbacks>(
 
     // DuckDB validates the batch index on every call, whether or not a
     // downstream operator ends up using it.
-    check_api_call!(
+    api::call!(
         ffi::duckdb_v2_table_function_partition_data_set_batch_index,
         info,
         batch_index as u64
@@ -552,7 +552,7 @@ fn partitioning_callback<T: TablePartitioningCallbacks>(
 
     let partition_info = T::partitioning(user_data, context, bind_data, PartitioningData { handle: &info })?;
 
-    check_api_call!(
+    api::call!(
         ffi::duckdb_v2_table_function_partitioning_set_partition_info,
         info,
         partition_info.into()
@@ -686,25 +686,25 @@ impl<T: TableFunctionCallbacks> TableFunctionBuilder<T> {
     }
 
     fn build(&mut self, handle: &TableFunctionBuilderHandle, link: &dyn FFILink) -> Result<()> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_set_name,
             handle.raw(),
             &mut (&self.name).into()
         )?;
 
-        let signature = check_api_call!(ffi::duckdb_v2_table_function_get_signature, handle.raw(), RET)?;
+        let signature = api::call!(ffi::duckdb_v2_table_function_get_signature, handle.raw(), RET)?;
 
-        let docs = check_api_call!(ffi::duckdb_v2_table_function_get_docs, handle.raw(), RET)?;
+        let docs = api::call!(ffi::duckdb_v2_table_function_get_docs, handle.raw(), RET)?;
 
         std::mem::take(&mut self.signature).build(link, &signature, &docs)?;
 
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_set_projection_pushdown,
             handle.raw(),
             self.projection_pushdown
         )?;
 
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_set_user_data,
             handle.raw(),
             &mut self.user_data.to_handle()
@@ -729,7 +729,7 @@ impl<T: TableFunctionCallbacks> TableFunctionBuilder<T> {
         // Only registered through `with_progress`: once a callback is set,
         // DuckDB reports 0% instead of unknown progress when it sets no value.
         if self.progress_callback.is_some() {
-            check_api_call!(
+            api::call!(
                 ffi::duckdb_v2_table_function_set_progress_callback,
                 handle.raw(),
                 self.progress_callback
@@ -739,7 +739,7 @@ impl<T: TableFunctionCallbacks> TableFunctionBuilder<T> {
         // Only registered through `with_filter_pushdown`, so that DuckDB does
         // not ask a function that cannot claim any filter.
         if self.filter_pushdown_callback.is_some() {
-            check_api_call!(
+            api::call!(
                 ffi::duckdb_v2_table_function_set_filter_pushdown_callback,
                 handle.raw(),
                 self.filter_pushdown_callback
@@ -749,13 +749,13 @@ impl<T: TableFunctionCallbacks> TableFunctionBuilder<T> {
         // Partitioning requires partition data; register both only when requested.
         // The partition data callback also controls batch ordering.
         if self.partition_data_callback.is_some() {
-            check_api_call!(
+            api::call!(
                 ffi::duckdb_v2_table_function_set_partition_data_callback,
                 handle.raw(),
                 self.partition_data_callback
             )?;
 
-            check_api_call!(
+            api::call!(
                 ffi::duckdb_v2_table_function_set_partitioning_callback,
                 handle.raw(),
                 self.partitioning_callback
@@ -763,7 +763,7 @@ impl<T: TableFunctionCallbacks> TableFunctionBuilder<T> {
         }
 
         if self.claim_batch_callback.is_some() {
-            check_api_call!(
+            api::call!(
                 ffi::duckdb_v2_table_function_set_claim_batch_callback,
                 handle.raw(),
                 self.claim_batch_callback
@@ -771,7 +771,7 @@ impl<T: TableFunctionCallbacks> TableFunctionBuilder<T> {
         }
 
         if self.get_bind_info_callback.is_some() {
-            check_api_call!(
+            api::call!(
                 ffi::duckdb_v2_table_function_set_get_bind_info_callback,
                 handle.raw(),
                 self.get_bind_info_callback
@@ -779,7 +779,7 @@ impl<T: TableFunctionCallbacks> TableFunctionBuilder<T> {
         }
 
         if self.stats_callback.is_some() {
-            check_api_call!(
+            api::call!(
                 ffi::duckdb_v2_table_function_set_stats_callback,
                 handle.raw(),
                 self.stats_callback
@@ -978,7 +978,7 @@ impl<'a> BindInfoApi<'a> {
     /// `child_indexes` identifies the nested field: a `STRUCT` field index or `0`
     /// for `LIST` elements at each level. An empty path identifies the column itself.
     pub fn set_column_identifier(&self, col_index: usize, child_indexes: &[u64], identifier: &Value) -> Result<()> {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_get_bind_info_set_column_identifier,
             *self.handle,
             col_index as u64,
@@ -992,7 +992,7 @@ impl<'a> BindInfoApi<'a> {
     /// Multi-file functions expose these options as per-file reader metadata.
     pub fn set_option(&self, key: impl AsRef<str>, value: &Value) -> Result<()> {
         let str = key.as_ref();
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_table_function_get_bind_info_set_option,
             *self.handle,
             &mut str.into(),

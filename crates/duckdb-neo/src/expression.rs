@@ -1,10 +1,11 @@
 //! Read-only introspection of bound expression trees.
 
+use crate::api;
 use crate::ffi;
 
 use crate::ffi_str::DuckDBStr;
 use crate::{
-    Result, builder_helpers::ffi_enum_redeclaration, cast::CastMode, check_api_call, logical_type::LogicalType,
+    Result, builder_helpers::ffi_enum_redeclaration, cast::CastMode, logical_type::LogicalType,
     qualified_name::QualifiedName, value::Value,
 };
 
@@ -78,7 +79,7 @@ impl<'a> Expression<'a> {
     /// Return the child at `index` in the order described by [`ExpressionType`].
     /// Returns an error if `index` is out of bounds.
     pub fn child(&self, index: usize) -> Result<Expression<'a>> {
-        check_api_call!(ffi::duckdb_v2_expression_get_child, self.handle, index as u64, RET).map(|handle| Expression {
+        api::call!(ffi::duckdb_v2_expression_get_child, self.handle, index as u64, RET).map(|handle| Expression {
             handle,
             _marker: std::marker::PhantomData,
         })
@@ -86,7 +87,7 @@ impl<'a> Expression<'a> {
 
     /// Return the number of child expressions.
     pub fn child_count(&self) -> Result<usize> {
-        check_api_call!(ffi::duckdb_v2_expression_get_child_count, self.handle, RET).map(|count| count as usize)
+        api::call!(ffi::duckdb_v2_expression_get_child_count, self.handle, RET).map(|count| count as usize)
     }
 
     /// Return all child expressions in DuckDB's traversal order.
@@ -106,14 +107,14 @@ impl<'a> Expression<'a> {
     ///
     /// Returns an error if the node is not a cast.
     pub fn cast_mode(&self) -> Result<CastMode> {
-        check_api_call!(ffi::duckdb_v2_expression_cast_get_mode, self.handle, RET)?.try_into()
+        api::call!(ffi::duckdb_v2_expression_cast_get_mode, self.handle, RET)?.try_into()
     }
 
     /// Return the owned value of a bound constant expression.
     ///
     /// Returns an error if the node is not a constant.
     pub fn get_constant_value(&self) -> Result<Value> {
-        check_api_call!(ffi::duckdb_v2_expression_constant_get_value, self.handle, RET).map(|handle| Value { handle })
+        api::handle!(Value, ffi::duckdb_v2_expression_constant_get_value, self.handle, RET)
     }
 
     /// Return the registered name of a bound function expression.
@@ -122,7 +123,7 @@ impl<'a> Expression<'a> {
     /// return internal names; use [`Self::expression_type`] to distinguish them.
     /// Returns an error for nodes that do not represent function calls.
     pub fn function_name(&self) -> Result<String> {
-        check_api_call!(ffi::duckdb_v2_expression_function_get_name, self.handle, RET)
+        api::call!(ffi::duckdb_v2_expression_function_get_name, self.handle, RET)
             .map(|name| DuckDBStr::from_raw(name).as_str().unwrap_or_default().to_owned())
     }
 
@@ -131,25 +132,28 @@ impl<'a> Expression<'a> {
     /// Accepts the same node types as [`Self::function_name`] and returns an
     /// error for other nodes.
     pub fn qname(&self) -> Result<QualifiedName> {
-        check_api_call!(ffi::duckdb_v2_expression_function_get_qname, self.handle, RET)
-            .map(|handle| QualifiedName { handle })
+        api::handle!(
+            QualifiedName,
+            ffi::duckdb_v2_expression_function_get_qname,
+            self.handle,
+            RET
+        )
     }
 
     /// Return the column reference's operator-local index, or an error for other nodes.
     /// Resolve it with [`PushdownData::get_column_index`](crate::table_function::PushdownData::get_column_index).
     pub fn reference_index(&self) -> Result<usize> {
-        check_api_call!(ffi::duckdb_v2_expression_column_ref_get_index, self.handle, RET).map(|index| index as usize)
+        api::call!(ffi::duckdb_v2_expression_column_ref_get_index, self.handle, RET).map(|index| index as usize)
     }
 
     /// Return an owned copy of the result type; for a cast, this is the target type.
     pub fn return_type(&self) -> Result<LogicalType> {
-        check_api_call!(ffi::duckdb_v2_expression_get_return_type, self.handle, RET)
-            .map(|handle| LogicalType { handle })
+        api::handle!(LogicalType, ffi::duckdb_v2_expression_get_return_type, self.handle, RET)
     }
 
     /// Return the expression's semantic operation.
     pub fn expression_type(&self) -> Result<ExpressionType> {
-        check_api_call!(ffi::duckdb_v2_expression_get_type, self.handle, RET)?.try_into()
+        api::call!(ffi::duckdb_v2_expression_get_type, self.handle, RET)?.try_into()
     }
 }
 

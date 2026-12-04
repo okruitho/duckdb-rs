@@ -10,6 +10,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 
+use crate::api;
 use crate::ffi;
 
 use crate::bind_arguments::ArgumentCounts;
@@ -26,7 +27,7 @@ use crate::signature::SignatureBuilder;
 use crate::stats::Stats;
 use crate::vector::{Access, Unknown, Vector};
 use crate::{
-    Result, check_api_call,
+    Result,
     connection::{Context, FFILink},
     raw::{FromRaw, RawExt},
 };
@@ -43,7 +44,7 @@ fn resolve_types_callback<T: ScalarResolveTypesCallbacks>(
     let arguments = BindArguments::new(&info);
     let return_type = T::resolve_types(user_data, context, arguments)?;
 
-    check_api_call!(
+    api::call!(
         ffi::duckdb_v2_scalar_function_resolve_types_set_return_type,
         result,
         return_type.handle
@@ -59,7 +60,7 @@ fn bind_callback<T: ScalarBindCallbacks>(
     let arguments = BindArguments::new(&info);
     let data = T::bind(user_data, context, arguments)?;
 
-    check_api_call!(
+    api::call!(
         ffi::duckdb_v2_scalar_function_bind_set_bind_data,
         result,
         &mut into_opaque_eq(data)
@@ -74,7 +75,7 @@ fn init_callback<T: ScalarInitCallbacks>(
     let bind_data = get_bind_data!(ffi::duckdb_v2_scalar_function_init_get_bind_data, info);
     let result = T::init(user_data, context, bind_data)?;
 
-    check_api_call!(
+    api::call!(
         ffi::duckdb_v2_scalar_function_init_set_init_data,
         info,
         &mut into_opaque(result)
@@ -82,7 +83,7 @@ fn init_callback<T: ScalarInitCallbacks>(
 }
 
 fn exec_arg(info: *mut std::ffi::c_void, index: usize) -> Result<ffi::duckdb_v2_vector_handle> {
-    check_api_call!(
+    api::call!(
         ffi::duckdb_v2_scalar_function_exec_get_arg,
         info.cast(),
         index as u64,
@@ -96,17 +97,17 @@ fn exec_callback<T: ScalarCallbacks>(
 ) -> Result<()> {
     let user_data = get_user_data!(ffi::duckdb_v2_scalar_function_exec_get_user_data, info);
     let bind_data = get_bind_data!(ffi::duckdb_v2_scalar_function_exec_get_bind_data, info);
-    let init_data = check_api_call!(ffi::duckdb_v2_scalar_function_exec_get_init_data, info, RET)?;
+    let init_data = api::call!(ffi::duckdb_v2_scalar_function_exec_get_init_data, info, RET)?;
     // SAFETY: init_callback::<T> stores T::InitData, exclusive to this executing state.
     let init_data = unsafe { get_opaque_data_ref_mut::<T::InitData>(init_data) };
 
-    let result_handle = check_api_call!(ffi::duckdb_v2_scalar_function_exec_get_result, info, RET)?;
+    let result_handle = api::call!(ffi::duckdb_v2_scalar_function_exec_get_result, info, RET)?;
     let result_vec = Vector::from_handle(&result_handle, Access::Writable)?;
 
     let arg_count = ArgCount::from_func(|pf, pv, nf, nv| {
-        check_api_call!(ffi::duckdb_v2_scalar_function_exec_get_arg_count, info, pf, pv, nf, nv)
+        api::call!(ffi::duckdb_v2_scalar_function_exec_get_arg_count, info, pf, pv, nf, nv)
     })?;
-    let row_count = check_api_call!(ffi::duckdb_v2_scalar_function_exec_get_row_count, info, RET)? as usize;
+    let row_count = api::call!(ffi::duckdb_v2_scalar_function_exec_get_row_count, info, RET)? as usize;
 
     // SAFETY: DuckDB keeps the exec info and its arguments alive until this callback returns.
     let mut collection = unsafe {
@@ -131,16 +132,16 @@ fn stats_callback<T: ScalarStatsCallbacks>(
     let user_data = get_user_data!(ffi::duckdb_v2_scalar_function_stats_get_user_data, info);
     let bind_data = get_bind_data!(ffi::duckdb_v2_scalar_function_stats_get_bind_data, info);
 
-    let stats = check_api_call!(ffi::duckdb_v2_scalar_function_stats_get_result_stats, info, RET)
+    let stats = api::call!(ffi::duckdb_v2_scalar_function_stats_get_result_stats, info, RET)
         // SAFETY: DuckDB keeps the result statistics alive until this callback returns.
         .map(|handle| unsafe { Stats::from_raw(handle) })?;
 
     let arg_counts = ArgumentCounts::from_func(|pf, pv, nf, nv| {
-        check_api_call!(ffi::duckdb_v2_scalar_function_stats_get_arg_count, info, pf, pv, nf, nv)
+        api::call!(ffi::duckdb_v2_scalar_function_stats_get_arg_count, info, pf, pv, nf, nv)
     })?;
 
     let arg_col_stats_fn = |index: usize| {
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_scalar_function_stats_get_arg_stats,
             info,
             index as u64,
@@ -246,37 +247,37 @@ impl<T: ScalarCallbacks> ScalarFunctionBuilder<T> {
     }
 
     fn build(&mut self, handle: &ScalarFunctionBuilderHandle, link: &dyn FFILink) -> Result<()> {
-        let signature = check_api_call!(ffi::duckdb_v2_scalar_function_get_signature, handle.raw(), RET)?;
+        let signature = api::call!(ffi::duckdb_v2_scalar_function_get_signature, handle.raw(), RET)?;
 
-        let docs = check_api_call!(ffi::duckdb_v2_scalar_function_get_docs, handle.raw(), RET)?;
+        let docs = api::call!(ffi::duckdb_v2_scalar_function_get_docs, handle.raw(), RET)?;
 
         std::mem::take(&mut self.signature).build(link, &signature, &docs)?;
 
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_scalar_function_set_name,
             handle.raw(),
             &mut (&self.name).into()
         )?;
 
         for (key, value) in &self.properties {
-            check_api_call!(ffi::duckdb_v2_scalar_function_set_property, handle.raw(), *key, *value)?;
+            api::call!(ffi::duckdb_v2_scalar_function_set_property, handle.raw(), *key, *value)?;
         }
 
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_scalar_function_set_user_data,
             handle.raw(),
             &mut self.user_data.to_handle()
         )?;
 
         if self.bind_callback.is_some() {
-            check_api_call!(
+            api::call!(
                 ffi::duckdb_v2_scalar_function_set_bind_callback,
                 handle.raw(),
                 self.bind_callback
             )?;
         }
         if self.init_callback.is_some() {
-            check_api_call!(
+            api::call!(
                 ffi::duckdb_v2_scalar_function_set_init_callback,
                 handle.raw(),
                 self.init_callback
@@ -294,7 +295,7 @@ impl<T: ScalarCallbacks> ScalarFunctionBuilder<T> {
         // Only registered through `with_resolve_types`, so that DuckDB rejects
         // an ANY return type no callback resolves.
         if self.resolve_types_callback.is_some() {
-            check_api_call!(
+            api::call!(
                 ffi::duckdb_v2_scalar_function_set_resolve_types_callback,
                 handle.raw(),
                 self.resolve_types_callback
@@ -302,7 +303,7 @@ impl<T: ScalarCallbacks> ScalarFunctionBuilder<T> {
         }
 
         if self.stats_callback.is_some() {
-            check_api_call!(
+            api::call!(
                 ffi::duckdb_v2_scalar_function_set_stats_callback,
                 handle.raw(),
                 self.stats_callback

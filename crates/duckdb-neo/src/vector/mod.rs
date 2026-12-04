@@ -46,13 +46,14 @@
 
 use std::{cell::OnceCell, marker::PhantomData};
 
+use crate::api;
 use crate::builder_helpers::ffi_enum_redeclaration;
 use crate::error::DuckDBError;
 use crate::raw::RawExt;
 #[cfg(feature = "rust_decimal")]
 use crate::types::DecimalSignature;
 use crate::{
-    Result, check_api_call,
+    Result,
     connection::HasFactory,
     data_chunk::{ChildrenMut, VectorCollection},
     error::Error,
@@ -188,9 +189,8 @@ impl<'a, T: NativeElement> Vector<'a, T> {
     /// The handle must remain valid for the lifetime of the owning chunk.
     #[inline(always)]
     pub(crate) fn from_handle(handle: &ffi::duckdb_v2_vector_handle, access: Access) -> Result<Self> {
-        let kind =
-            check_api_call!(ffi::duckdb_v2_vector_get_vector_type, *handle, RET).map(StorageKind::try_from)??;
-        let len = check_api_call!(ffi::duckdb_v2_vector_get_size, *handle, RET).map(|x| x as usize)?;
+        let kind = api::call!(ffi::duckdb_v2_vector_get_vector_type, *handle, RET).map(StorageKind::try_from)??;
+        let len = api::call!(ffi::duckdb_v2_vector_get_size, *handle, RET).map(|x| x as usize)?;
         let access = access.for_kind(kind);
 
         let children = match T::HAS_CHILDREN {
@@ -257,8 +257,7 @@ impl<'a, T: NativeElement> Vector<'a, T> {
     /// Return the vector's logical type, fetched from DuckDB on first use.
     pub fn logical_type(&self) -> &LogicalType {
         self.logical_type.get_or_init(|| {
-            check_api_call!(ffi::duckdb_v2_vector_get_logical_type, self.handle, RET)
-                .map(|handle| LogicalType { handle })
+            api::handle!(LogicalType, ffi::duckdb_v2_vector_get_logical_type, self.handle, RET)
                 .expect("DuckDB reports the logical type of every live vector")
         })
     }
@@ -325,7 +324,7 @@ impl<'a, T: NativeElement> Vector<'a, T> {
         if !self.is_writable() {
             return Err(not_writable());
         }
-        let result = check_api_call!(
+        let result = api::call!(
             ffi::duckdb_v2_vector_cast,
             link.factory()?.raw(),
             source.handle,
@@ -354,7 +353,7 @@ impl<'a, T: NativeElement> Vector<'a, T> {
         }
         let mut cast_err = std::ptr::null_mut();
 
-        let result = check_api_call!(
+        let result = api::call!(
             ffi::duckdb_v2_vector_cast,
             link.factory()?.raw(),
             source.handle,
@@ -403,7 +402,7 @@ impl<'a, T: NativeElement> Vector<'a, T> {
         if let Some(view) = self.view.get() {
             return Ok(Some(*view));
         }
-        let view = check_api_call!(ffi::duckdb_v2_vector_get_view, self.handle, RET)?;
+        let view = api::call!(ffi::duckdb_v2_vector_get_view, self.handle, RET)?;
         // SAFETY: DuckDB returned a current view of this vector, including its constant validity slot.
         let view = unsafe { reader::CachedReader::new(view, self.kind, self.len) };
         let _ = self.view.set(view);
@@ -516,7 +515,7 @@ impl<'a, T: NativeElement> Vector<'a, T> {
         if self.access == Access::Shared {
             return Err(not_exclusive());
         }
-        check_api_call!(ffi::duckdb_v2_vector_reference, self.handle, source.handle)?;
+        api::call!(ffi::duckdb_v2_vector_reference, self.handle, source.handle)?;
 
         // The reference replaces the storage kind, size and child vectors, so rebuild from the handle.
         // A write or resize would change storage the source wrapper still reads, so never stay writable.
@@ -572,7 +571,7 @@ impl<'a, T: NativeElement> Vector<'a, T> {
         if self.access == Access::Shared {
             return Err(not_exclusive());
         }
-        check_api_call!(ffi::duckdb_v2_vector_flatten, self.handle)?;
+        api::call!(ffi::duckdb_v2_vector_flatten, self.handle)?;
 
         // Flattening replaces the buffer and child vectors, so rebuild from the handle.
         *self = Self::from_handle(&self.handle, self.access)?;
@@ -615,7 +614,7 @@ impl<'a, T: NativeElement> Vector<'a, T> {
             return Err(not_writable());
         }
         // A failed reservation can still replace buffers, and keeps DuckDB's size.
-        match check_api_call!(ffi::duckdb_v2_vector_set_size, self.handle, len as u64) {
+        match api::call!(ffi::duckdb_v2_vector_set_size, self.handle, len as u64) {
             Ok(()) => {
                 self.refresh_buffers()?;
                 self.len = len;
@@ -640,14 +639,14 @@ impl<'a, T: NativeElement> Vector<'a, T> {
         if !self.is_writable() {
             return Err(not_writable());
         }
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_vector_make_constant,
             self.handle,
-            value.handle,
+            value.raw(),
             count as u64
         )?;
 
-        check_api_call!(ffi::duckdb_v2_vector_constant_set_valid, self.handle, !value.is_null()?)?;
+        api::call!(ffi::duckdb_v2_vector_constant_set_valid, self.handle, !value.is_null()?)?;
 
         // The constant brings its own buffer and child vectors, so rebuild from the handle.
         let mut vector = Self::from_handle(&self.handle, Access::Exclusive)?;
@@ -664,7 +663,7 @@ impl<'a, T: NativeElement> Vector<'a, T> {
         if !self.is_writable() {
             return Err(not_writable());
         }
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_vector_make_sequence,
             self.handle,
             start,
@@ -697,7 +696,7 @@ impl<T: NativeElement> Vector<'_, T> {
         if !self.is_writable() {
             return Err(not_writable());
         }
-        let result = check_api_call!(ffi::duckdb_v2_vector_set_value, self.handle, index as u64, value.handle,);
+        let result = api::call!(ffi::duckdb_v2_vector_set_value, self.handle, index as u64, value.raw(),);
         // DuckDB may allocate a validity mask or write nested values into the children.
         self.refresh_buffers()?;
         result
@@ -710,7 +709,7 @@ impl<T: NativeElement> Vector<'_, T> {
         if !self.is_writable() {
             return Err(not_writable());
         }
-        let result = check_api_call!(ffi::duckdb_v2_vector_set_null, self.handle, index as u64);
+        let result = api::call!(ffi::duckdb_v2_vector_set_null, self.handle, index as u64);
         self.refresh_buffers()?;
         result
     }
@@ -729,19 +728,19 @@ impl<T: NativeElement> Vector<'_, T> {
     ///
     /// This is the slow path; prefer [`VectorReader::get`] or [`VectorReader::iter`].
     pub fn get_value_slow(&self, index: usize) -> Result<Value> {
-        check_api_call!(ffi::duckdb_v2_vector_get_value, self.handle, index as u64, RET).map(|handle| Value { handle })
+        api::handle!(Value, ffi::duckdb_v2_vector_get_value, self.handle, index as u64, RET)
     }
 }
 
 fn vector_len(handle: ffi::duckdb_v2_vector_handle) -> Result<usize> {
-    check_api_call!(ffi::duckdb_v2_vector_get_size, handle, RET).map(|len| len as usize)
+    api::call!(ffi::duckdb_v2_vector_get_size, handle, RET).map(|len| len as usize)
 }
 
 fn child_collection(handle: ffi::duckdb_v2_vector_handle, access: Access) -> Result<VectorCollection> {
-    let count = check_api_call!(ffi::duckdb_v2_vector_get_child_count, handle, RET)?;
+    let count = api::call!(ffi::duckdb_v2_vector_get_child_count, handle, RET)?;
     let mut handles = Vec::with_capacity(count as usize);
     for index in 0..count {
-        handles.push(check_api_call!(ffi::duckdb_v2_vector_get_child, handle, index, RET)?);
+        handles.push(api::call!(ffi::duckdb_v2_vector_get_child, handle, index, RET)?);
     }
     Ok(VectorCollection::children(handles, access))
 }

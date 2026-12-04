@@ -400,7 +400,7 @@ fn reader_handles_native_storage_layouts() -> Result<()> {
 
 fn assert_view_is_current<T: crate::vector::NativeElement>(vector: &crate::vector::Vector<'_, T>) -> Result<()> {
     let cached = vector.reader()?.view();
-    let fresh = crate::check_api_call!(crate::ffi::duckdb_v2_vector_get_view, vector.handle, RET)?;
+    let fresh = crate::api::call!(crate::ffi::duckdb_v2_vector_get_view, vector.handle, RET)?;
     assert_eq!(
         (cached.data, cached.validity, cached.count),
         (fresh.data, fresh.validity, fresh.count)

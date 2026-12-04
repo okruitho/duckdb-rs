@@ -1,11 +1,11 @@
 //! User-defined casts between logical types.
 
+use crate::api;
 use crate::ffi;
 
 use crate::{
     Error, Result,
     builder_helpers::{OpaqueHandle, ffi_enum_redeclaration, get_user_data, register_callback},
-    check_api_call,
     connection::Context,
     handles::{CastFunctionHandle, CastFunctionLink},
     logical_type::{LogicalType, LogicalTypeID},
@@ -29,18 +29,18 @@ fn exec_callback<T: CastFunctionCallbacks>(
 ) -> Result<()> {
     let user_data = get_user_data!(ffi::duckdb_v2_cast_function_exec_get_user_data, info);
     // Vectors of nested casts, e.g. a LIST child, do not carry their row count.
-    let row_count = check_api_call!(ffi::duckdb_v2_cast_function_exec_get_row_count, info, RET)? as usize;
+    let row_count = api::call!(ffi::duckdb_v2_cast_function_exec_get_row_count, info, RET)? as usize;
 
     let input = Vector::<T::InputType>::from_handle(
-        &check_api_call!(ffi::duckdb_v2_cast_function_exec_get_input, info, RET)?,
+        &api::call!(ffi::duckdb_v2_cast_function_exec_get_input, info, RET)?,
         Access::Exclusive,
     )?;
     // SAFETY: DuckDB hands the cast an input holding `row_count` rows.
     let input = unsafe { input.with_len_unchecked(row_count) };
 
-    let mode = check_api_call!(ffi::duckdb_v2_cast_function_exec_get_mode, info, RET)?.try_into()?;
+    let mode = api::call!(ffi::duckdb_v2_cast_function_exec_get_mode, info, RET)?.try_into()?;
     let mut output = Vector::<T::OutputType>::from_handle(
-        &check_api_call!(ffi::duckdb_v2_cast_function_exec_get_output, info, RET)?,
+        &api::call!(ffi::duckdb_v2_cast_function_exec_get_output, info, RET)?,
         Access::Writable,
     )?;
     if output.is_writable() {
@@ -108,25 +108,25 @@ impl<T: CastFunctionCallbacks> CastFunctionBuilder<T> {
         validate_cast_type::<T::InputType>(&self.source_type)?;
         validate_cast_type::<T::OutputType>(&self.target_type)?;
 
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_cast_function_set_source_type,
             handle.raw(),
             self.source_type.handle
         )?;
 
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_cast_function_set_target_type,
             handle.raw(),
             self.target_type.handle
         )?;
 
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_cast_function_set_implicit_cast_cost,
             handle.raw(),
             self.implicit_cast_cost
         )?;
 
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_cast_function_set_user_data,
             handle.raw(),
             &mut self.user_data.to_handle()

@@ -13,12 +13,12 @@ use std::fmt::Debug;
 use std::hash::Hash;
 
 use super::{DuckDBType, FromValue, ToValue};
+use crate::api;
 use crate::data_chunk::VectorCollection;
 use crate::ffi;
 use crate::{
     Error, Parameters, Result,
     connection::FFILink,
-    error::check_api_call,
     logical_type::{LogicalType, LogicalTypeID},
     raw::RawExt,
     value::{Value, ValueInput},
@@ -416,7 +416,7 @@ impl FromValue for DecimalValue {
         let mut width: u8 = 0;
         let mut scale: u8 = 0;
 
-        check_api_call!(
+        api::call!(
             ffi::duckdb_v2_value_get_decimal,
             value.raw(),
             RET,
