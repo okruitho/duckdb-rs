@@ -1,60 +1,96 @@
 //! User-defined casts between logical types.
+//!
+//! DuckDB executes a cast through two scalar functions of one parameter, one for
+//! `CAST` and one for `TRY_CAST`. [`CastFunctionBuilder`] creates both from one
+//! [`CastFunctionCallbacks`] implementation, which is the user data of both.
+//! Opt into binding and worker-local state with [`CastBindCallbacks`] and
+//! [`CastInitCallbacks`]; each of the two functions gets its own data.
+
+use std::any::Any;
+use std::sync::Arc;
 
 use crate::ffi;
 
 use crate::{
     Error, Result,
-    builder_helpers::{OpaqueHandle, ffi_enum_redeclaration, get_callback_data, register_callback},
+    bind_arguments::BindArguments,
+    builder_helpers::ffi_enum_redeclaration,
     check_api_call,
     connection::{Context, FunctionRegistrar},
-    handles::CastFunctionHandle,
+    data_chunk::VectorCollection,
+    handles::ScalarFunctionBuilderHandle,
     logical_type::{LogicalType, LogicalTypeID},
     raw::RawExt,
-    vector::{Access, NativeElement, Vector},
+    scalar::{ScalarBindCallbacks, ScalarCallbacks, ScalarFunctionBuilder, ScalarInitCallbacks},
+    signature::{FunctionParameter, SignatureBuilder},
+    vector::{NativeElement, Unknown, Vector},
 };
 
 ffi_enum_redeclaration! {
-    /// How a cast callback should handle per-row conversion failures.
+    /// How a cast handles per-row conversion failures.
     pub enum CastMode <- ffi::DUCKDB_V2_CAST_MODE {
-        /// Abort the query by returning a conversion error.
+        /// Abort the query on a conversion error.
         Normal = DUCKDB_V2_CAST_MODE_NORMAL,
         /// Write `NULL` for values that cannot be converted.
         Try = DUCKDB_V2_CAST_MODE_TRY
     }
 }
 
-fn exec_callback<T: CastFunctionCallbacks>(
-    context: &Context,
-    info: ffi::duckdb_v2_cast_function_exec_info_handle,
-) -> Result<()> {
-    let user_data = get_callback_data!(&T, ffi::duckdb_v2_cast_function_exec_get_user_data, info)?;
-    // Vectors of nested casts, e.g. a LIST child, do not carry their row count.
-    let row_count = check_api_call!(ffi::duckdb_v2_cast_function_exec_get_row_count, info, RET)? as usize;
+/// Runs one mode of a cast as the exec callback of its scalar function.
+struct CastExec<T> {
+    implementation: Arc<T>,
+    mode: CastMode,
+}
 
-    let input = Vector::<T::InputType>::from_handle(
-        &check_api_call!(ffi::duckdb_v2_cast_function_exec_get_input, info, RET)?,
-        Access::Exclusive,
-    )?;
-    // SAFETY: DuckDB hands the cast an input holding `row_count` rows.
-    let input = unsafe { input.with_len_unchecked(row_count) };
+impl<T: CastFunctionCallbacks> ScalarCallbacks for CastExec<T> {
+    type BindData = T::BindData;
+    type InitData = T::InitData;
 
-    let mode = check_api_call!(ffi::duckdb_v2_cast_function_exec_get_mode, info, RET)?.try_into()?;
-    let mut output = Vector::<T::OutputType>::from_handle(
-        &check_api_call!(ffi::duckdb_v2_cast_function_exec_get_output, info, RET)?,
-        Access::Writable,
-    )?;
-    if output.is_writable() {
+    fn exec(
+        &self,
+        context: &Context,
+        bind_data: Option<&Self::BindData>,
+        init_data: Option<&mut Self::InitData>,
+        vectors: &mut VectorCollection,
+        output: Vector<'_, Unknown>,
+    ) -> Result<()> {
+        let row_count = vectors.row_count()?;
+        let mut input = vectors.get_vector_at_mut::<T::InputType>(0)?;
+        if input.len() != row_count {
+            // Vectors of nested casts, e.g. a LIST child, do not carry their row count.
+            // SAFETY: DuckDB hands the cast an input holding `row_count` rows.
+            input = unsafe { input.with_len_unchecked(row_count) };
+        }
+        let mut output = output.cast::<T::OutputType>()?;
         if output.len() != row_count {
             output.set_size(row_count)?;
         }
-        // DuckDB keeps the output of a failed try cast, so rows the callback skips must read as NULL.
-        if mode == CastMode::Try {
-            output.writer()?.fill_null()?;
+
+        match self.mode {
+            CastMode::Normal => self.implementation.cast(context, bind_data, init_data, input, output),
+            CastMode::Try => {
+                // DuckDB keeps the output of a failed try cast, so rows the callback skips must read as NULL.
+                output.writer()?.fill_null()?;
+                self.implementation
+                    .try_cast(context, bind_data, init_data, input, output)
+            }
         }
     }
-
-    T::exec(user_data, context, mode, input, output)
 }
+
+impl<T: CastBindCallbacks> ScalarBindCallbacks for CastExec<T> {
+    fn bind(&self, context: &Context, arguments: BindArguments<'_>) -> Result<Self::BindData> {
+        self.implementation.bind(context, arguments)
+    }
+}
+
+impl<T: CastInitCallbacks> ScalarInitCallbacks for CastExec<T> {
+    fn init(&self, context: &Context, bind_data: Option<&Self::BindData>) -> Result<Self::InitData> {
+        self.implementation.init(context, bind_data)
+    }
+}
+
+type Configure<T> = fn(ScalarFunctionBuilder<CastExec<T>>) -> ScalarFunctionBuilder<CastExec<T>>;
 
 fn validate_cast_type<T: NativeElement>(logical_type: &LogicalType) -> Result<()> {
     // Nested layouts need child vectors, which are only available during execution.
@@ -80,20 +116,42 @@ fn validate_cast_type<T: NativeElement>(logical_type: &LogicalType) -> Result<()
 /// Builds and registers a user-defined cast, explicit-only by default.
 #[derive(Debug)]
 pub struct CastFunctionBuilder<T: CastFunctionCallbacks> {
+    name: String,
     source_type: LogicalType,
     target_type: LogicalType,
     implicit_cast_cost: i64,
-    user_data: OpaqueHandle<T>,
+    implementation: Arc<T>,
+    bind: Option<Configure<T>>,
+    init: Option<Configure<T>>,
+}
+
+impl<T: CastBindCallbacks> CastFunctionBuilder<T> {
+    /// Enable [`CastBindCallbacks::bind`] for each bound cast.
+    pub fn with_bind(mut self) -> Self {
+        self.bind = Some(ScalarFunctionBuilder::with_bind);
+        self
+    }
+}
+
+impl<T: CastInitCallbacks> CastFunctionBuilder<T> {
+    /// Enable [`CastInitCallbacks::init`] for each executing worker.
+    pub fn with_init(mut self) -> Self {
+        self.init = Some(ScalarFunctionBuilder::with_init);
+        self
+    }
 }
 
 impl<T: CastFunctionCallbacks> CastFunctionBuilder<T> {
-    /// Create an explicit-only cast builder for a source and target type.
-    pub fn new(source_type: LogicalType, target_type: LogicalType, implementation: T) -> Self {
+    /// Create an explicit-only cast builder; `name` names its scalar functions in error messages.
+    pub fn new(name: impl Into<String>, source_type: LogicalType, target_type: LogicalType, implementation: T) -> Self {
         Self {
+            name: name.into(),
             source_type,
             target_type,
             implicit_cast_cost: -1,
-            user_data: OpaqueHandle::new(implementation),
+            implementation: Arc::new(implementation),
+            bind: None,
+            init: None,
         }
     }
 
@@ -104,9 +162,31 @@ impl<T: CastFunctionCallbacks> CastFunctionBuilder<T> {
         self
     }
 
-    fn build(&self, handle: CastFunctionHandle) -> Result<CastFunctionHandle> {
+    fn scalar_function<C: FunctionRegistrar>(&self, link: &C, mode: CastMode) -> Result<ScalarFunctionBuilderHandle> {
+        let signature = SignatureBuilder::new()
+            .param(FunctionParameter::with_type("input", self.source_type.clone()))
+            .return_type(self.target_type.clone());
+        let callbacks = CastExec {
+            implementation: Arc::clone(&self.implementation),
+            mode,
+        };
+
+        let mut builder = ScalarFunctionBuilder::new(self.name.clone(), signature, callbacks);
+        for configure in [self.bind, self.init].into_iter().flatten() {
+            builder = configure(builder);
+        }
+
+        let handle = link.create_scalar_function_handle()?;
+        builder.build(&handle, link)?;
+        Ok(handle)
+    }
+
+    /// Register through a connection or extension, consuming the builder.
+    pub fn register<C: FunctionRegistrar>(self, link: &C) -> Result<()> {
         validate_cast_type::<T::InputType>(&self.source_type)?;
         validate_cast_type::<T::OutputType>(&self.target_type)?;
+
+        let handle = link.create_cast_function_handle()?;
 
         check_api_call!(
             ffi::duckdb_v2_cast_function_set_source_type,
@@ -126,364 +206,72 @@ impl<T: CastFunctionCallbacks> CastFunctionBuilder<T> {
             self.implicit_cast_cost
         )?;
 
+        let cast = self.scalar_function(link, CastMode::Normal)?;
+        check_api_call!(ffi::duckdb_v2_cast_function_set_function, handle.raw(), cast.raw())?;
+
+        let try_cast = self.scalar_function(link, CastMode::Try)?;
         check_api_call!(
-            ffi::duckdb_v2_cast_function_set_user_data,
+            ffi::duckdb_v2_cast_function_set_try_function,
             handle.raw(),
-            &mut self.user_data.to_handle()
+            try_cast.raw()
         )?;
-
-        register_callback! {
-            T = CastFunctionCallbacks,
-            cb = ffi::duckdb_v2_cast_function_set_exec_callback,
-            handle = handle.raw(),
-            args = (info: ffi::duckdb_v2_cast_function_exec_info_handle),
-            exec = exec_callback,
-        }?;
-
-        Ok(handle)
-    }
-
-    /// Register through a connection, consuming the builder.
-    pub fn register<C: FunctionRegistrar>(self, link: &C) -> Result<()> {
-        let handle = link.create_cast_function_handle()?;
-        let handle = self.build(handle)?;
 
         link.register_cast_function_handle(handle)
     }
 }
 
-/// Execution callback for a user-defined cast.
+/// Conversion callbacks for a user-defined cast.
+///
+/// DuckDB runs [`cast`](Self::cast) for `CAST`, and [`try_cast`](Self::try_cast) for
+/// `TRY_CAST` and for implicit casts it probes speculatively, e.g. while sniffing a CSV.
+/// Both receive an `output` sized to `input.len()` rows and run once per batch.
+/// Bind and init data are `None` when their callback was not enabled.
 pub trait CastFunctionCallbacks: Send + Sync + 'static {
     /// The typed input-vector element.
     type InputType: NativeElement;
     /// The typed output-vector element.
     type OutputType: NativeElement;
+    /// Immutable binding data; `PartialEq` determines bound cast equality.
+    type BindData: Any + Send + Sync + PartialEq;
+    /// Worker-local data shared across execution batches.
+    type InitData: Any + Send;
 
-    /// **Execute:** convert an input batch into the output vector.
-    ///
-    /// `output` arrives sized to `input.len()` rows, each of which must be written.
-    /// Normal casts should return conversion errors. In try casts, rows left
-    /// unwritten read as `NULL`, also when the callback fails.
-    fn exec(
+    /// **Cast:** convert every input row into `output`.
+    /// A returned error aborts the query.
+    fn cast(
         &self,
         context: &Context,
-        mode: CastMode,
+        bind_data: Option<&Self::BindData>,
+        init_data: Option<&mut Self::InitData>,
+        input: Vector<'_, Self::InputType>,
+        output: Vector<'_, Self::OutputType>,
+    ) -> Result<()>;
+
+    /// **Try cast:** convert the rows that can be, and report any failure once the batch is written.
+    /// The error is swallowed; rows left unwritten, also by a failing callback, read as `NULL`.
+    fn try_cast(
+        &self,
+        context: &Context,
+        bind_data: Option<&Self::BindData>,
+        init_data: Option<&mut Self::InitData>,
         input: Vector<'_, Self::InputType>,
         output: Vector<'_, Self::OutputType>,
     ) -> Result<()>;
 }
 
+/// Creates per-cast data when enabled with [`CastFunctionBuilder::with_bind`].
+pub trait CastBindCallbacks: CastFunctionCallbacks {
+    /// **Bind:** runs whenever a query binds the cast, once for `CAST` and once for `TRY_CAST`.
+    fn bind(&self, context: &Context, arguments: BindArguments<'_>) -> Result<Self::BindData>;
+}
+
+/// Creates worker-local data when enabled with [`CastFunctionBuilder::with_init`].
+pub trait CastInitCallbacks: CastFunctionCallbacks {
+    /// **Initialize:** runs before a worker's first batch of the mode it executes.
+    /// Bind data is `None` without `with_bind`.
+    fn init(&self, context: &Context, bind_data: Option<&Self::BindData>) -> Result<Self::InitData>;
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-mod tests {
-    use crate::{
-        DuckDBType, Parameters,
-        cast::{CastFunctionBuilder, CastFunctionCallbacks, CastMode},
-        custom_type,
-        environment::Environment,
-        environment::StorageLocation,
-    };
-
-    struct CastToFloat {
-        offset: i32,
-    }
-
-    impl CastFunctionCallbacks for CastToFloat {
-        type InputType = String;
-        type OutputType = f32;
-
-        fn exec(
-            &self,
-            _context: &crate::connection::Context,
-            _mode: CastMode,
-            input: crate::vector::Vector<'_, Self::InputType>,
-            mut output: crate::vector::Vector<'_, Self::OutputType>,
-        ) -> crate::Result<()> {
-            println!(
-                "EXEC CALLBACK: input len = {}, output len = {}",
-                input.len(),
-                output.len()
-            );
-
-            output.set_size(input.len())?;
-            let reader = input.reader()?;
-            let mut writer = output.writer()?;
-
-            for i in 0..reader.len() {
-                let input_value = reader.get(i)?;
-                if input_value.is_none() {
-                    writer.set_null(i)?;
-                    continue;
-                }
-                let input_value = input_value.unwrap();
-                let output_value = input_value.parse::<f32>().unwrap() + self.offset as f32;
-
-                writer.set(i, &output_value)?;
-            }
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn test_cast_accepts_derived_struct_layout() -> crate::Result<()> {
-        #[derive(Debug, crate::AsDuckDB)]
-        #[duckdb(reader)]
-        struct Derived {
-            value: Option<i32>,
-        }
-
-        let env = Environment::new()?;
-        let conn = env.open(StorageLocation::InMemory)?.connect()?;
-        super::validate_cast_type::<Derived>(&Derived::logical_type(&conn)?)?;
-        let chunk = conn
-            .query("SELECT {'value': 42}", Parameters::None)?
-            .next_chunk()?
-            .unwrap();
-        assert_eq!(
-            crate::vector::RowReader::get(&chunk.get_vector_at::<Derived>(0)?.row_reader()?, 0)?
-                .unwrap()
-                .value,
-            Some(&42)
-        );
-        let chunk = conn
-            .query("SELECT {'value': 'wrong'}", Parameters::None)?
-            .next_chunk()?
-            .unwrap();
-        assert!(chunk.get_vector_at::<Derived>(0).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn test_cast_rejects_mismatched_types() -> crate::Result<()> {
-        let env = Environment::new()?;
-        let conn = env.open(StorageLocation::InMemory)?.connect()?;
-        let error = CastFunctionBuilder::new(
-            i32::logical_type(&conn)?,
-            f32::logical_type(&conn)?,
-            CastToFloat { offset: 0 },
-        )
-        .register(&conn)
-        .unwrap_err();
-        assert!(error.message.contains("Cast vector type"), "{error}");
-        let error = CastFunctionBuilder::new(
-            String::logical_type(&conn)?,
-            i32::logical_type(&conn)?,
-            CastToFloat { offset: 0 },
-        )
-        .register(&conn)
-        .unwrap_err();
-        assert!(error.message.contains("Cast vector type"), "{error}");
-        Ok(())
-    }
-
-    #[test]
-    fn test_cast_implicit_cost() -> crate::Result<()> {
-        let env = Environment::new()?;
-        for cost in [None, Some(0)] {
-            let conn = env.open(StorageLocation::InMemory)?.connect()?;
-            custom_type::CustomType::new("TEMPERATURE", f32::logical_type(&conn)?).register(&conn)?;
-            let builder = CastFunctionBuilder::new(
-                String::logical_type(&conn)?,
-                f32::logical_type(&conn)?.with_alias(&conn, "TEMPERATURE")?,
-                CastToFloat { offset: 0 },
-            );
-            let builder = match cost {
-                Some(cost) => builder.implicit_cast_cost(cost),
-                None => builder,
-            };
-            builder.register(&conn)?;
-            let mut result = conn.query(
-                "SELECT can_cast_implicitly(NULL::VARCHAR, NULL::TEMPERATURE)",
-                Parameters::None,
-            )?;
-            let chunk = result.next_chunk()?.expect("implicit cast query returns one row");
-            assert_eq!(chunk.get_vector_at::<bool>(0)?.reader()?.get(0)?, Some(&cost.is_some()));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn test_cast_function() -> crate::Result<()> {
-        let env = Environment::new()?;
-        let instance = env.open(StorageLocation::InMemory)?;
-        let conn = instance.connect()?;
-
-        let custom_type = custom_type::CustomType::new("TEMPERATURE", f32::logical_type(&conn)?);
-        custom_type.register(&conn)?;
-        let logical_type = f32::logical_type(&conn)?;
-        let temperature_type = logical_type.with_alias(&conn, "TEMPERATURE")?;
-
-        CastFunctionBuilder::new(
-            String::logical_type(&conn)?,
-            temperature_type,
-            CastToFloat { offset: 10 },
-        )
-        .register(&conn)?;
-
-        let mut result = conn.query(
-            "SELECT CAST(x as TEMPERATURE) FROM VALUES ('32'), (NULL)  as t(x)",
-            Parameters::None,
-        )?;
-
-        while let Some(chunk) = result.next_chunk()? {
-            let vector = chunk.get_vector_at::<f32>(0)?;
-            let vector_reader = vector.reader()?;
-
-            assert_eq!(vector_reader.get(0)?, Some(&42.0));
-            assert_eq!(vector_reader.get(1)?, None);
-        }
-
-        Ok(())
-    }
-
-    struct Shout;
-
-    impl CastFunctionCallbacks for Shout {
-        type InputType = String;
-        type OutputType = String;
-
-        fn exec(
-            &self,
-            _context: &crate::connection::Context,
-            _mode: CastMode,
-            input: crate::vector::Vector<'_, Self::InputType>,
-            mut output: crate::vector::Vector<'_, Self::OutputType>,
-        ) -> crate::Result<()> {
-            assert_eq!(input.len(), output.len());
-            let reader = input.reader()?;
-            let mut writer = output.writer()?;
-            for i in 0..reader.len() {
-                match reader.get(i)? {
-                    Some(value) => writer.set(i, &value.to_uppercase())?,
-                    None => writer.set_null(i)?,
-                }
-            }
-            Ok(())
-        }
-    }
-
-    fn query_strings(conn: &crate::connection::Connection, sql: &str) -> crate::Result<Vec<Option<String>>> {
-        let mut result = conn.query(sql, Parameters::None)?;
-        let mut rows = Vec::new();
-        while let Some(chunk) = result.next_chunk()? {
-            let vector = chunk.get_vector_at::<String>(0)?;
-            let reader = vector.reader()?;
-            for i in 0..reader.len() {
-                rows.push(reader.get(i)?.map(str::to_string));
-            }
-        }
-        Ok(rows)
-    }
-
-    #[test]
-    fn test_cast_function_nested() -> crate::Result<()> {
-        let env = Environment::new()?;
-        let conn = env.open(StorageLocation::InMemory)?.connect()?;
-
-        custom_type::CustomType::new("TEMPERATURE", f32::logical_type(&conn)?).register(&conn)?;
-        CastFunctionBuilder::new(
-            String::logical_type(&conn)?,
-            f32::logical_type(&conn)?.with_alias(&conn, "TEMPERATURE")?,
-            CastToFloat { offset: 10 },
-        )
-        .register(&conn)?;
-        custom_type::CustomType::new("SHOUT", String::logical_type(&conn)?).register(&conn)?;
-        CastFunctionBuilder::new(
-            String::logical_type(&conn)?,
-            String::logical_type(&conn)?.with_alias(&conn, "SHOUT")?,
-            Shout,
-        )
-        .register(&conn)?;
-
-        for (sql, expected) in [
-            ("SELECT '[32,33]'::TEMPERATURE[]", "[42.0, 43.0]"),
-            ("SELECT ['32', NULL]::TEMPERATURE[]", "[42.0, NULL]"),
-            ("SELECT '{a: 32}'::STRUCT(a TEMPERATURE)", "{'a': 42.0}"),
-            ("SELECT '[32,33]'::TEMPERATURE[2]", "[42.0, 43.0]"),
-            ("SELECT '{1=32}'::MAP(INTEGER, TEMPERATURE)", "{1=42.0}"),
-            ("SELECT '[ab,cd]'::SHOUT[]", "[AB, CD]"),
-            ("SELECT '{a: ab}'::STRUCT(a SHOUT)", "{'a': AB}"),
-            ("SELECT '[ab,cd]'::SHOUT[2]", "[AB, CD]"),
-            ("SELECT '{ab=cd}'::MAP(VARCHAR, SHOUT)", "{ab=CD}"),
-        ] {
-            let sql = format!("SELECT ({sql})::VARCHAR");
-            assert_eq!(query_strings(&conn, &sql)?, [Some(expected.to_string())], "{sql}");
-        }
-
-        let rows = query_strings(
-            &conn,
-            "SELECT x::SHOUT[]::VARCHAR FROM VALUES ('[a,b]'), (NULL), ('[]'), ('[c]') t(x)",
-        )?;
-        let expected = [Some("[A, B]"), None, Some("[]"), Some("[C]")].map(|row| row.map(str::to_string));
-        assert_eq!(rows, expected);
-        Ok(())
-    }
-
-    struct SkipInvalid {
-        panic: bool,
-    }
-
-    impl CastFunctionCallbacks for SkipInvalid {
-        type InputType = String;
-        type OutputType = f32;
-
-        fn exec(
-            &self,
-            _context: &crate::connection::Context,
-            _mode: CastMode,
-            input: crate::vector::Vector<'_, Self::InputType>,
-            mut output: crate::vector::Vector<'_, Self::OutputType>,
-        ) -> crate::Result<()> {
-            let reader = input.reader()?;
-            let mut writer = output.writer()?;
-            let mut failed = false;
-            for i in 0..reader.len() {
-                match reader.get(i)?.map(str::parse::<f32>) {
-                    Some(Ok(value)) => writer.set(i, &value)?,
-                    Some(Err(_)) if self.panic => panic!("invalid temperature"),
-                    Some(Err(_)) => failed = true,
-                    None => writer.set_null(i)?,
-                }
-            }
-            if failed {
-                return Err(crate::Error::invalid_input("invalid temperature"));
-            }
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn test_try_cast_failed_rows_are_null() -> crate::Result<()> {
-        let env = Environment::new()?;
-        for panic in [false, true] {
-            let conn = env.open(StorageLocation::InMemory)?.connect()?;
-            custom_type::CustomType::new("TEMPERATURE", f32::logical_type(&conn)?).register(&conn)?;
-            CastFunctionBuilder::new(
-                String::logical_type(&conn)?,
-                f32::logical_type(&conn)?.with_alias(&conn, "TEMPERATURE")?,
-                SkipInvalid { panic },
-            )
-            .register(&conn)?;
-
-            let rows = query_strings(
-                &conn,
-                "SELECT TRY_CAST(x AS TEMPERATURE)::VARCHAR FROM VALUES ('32'), ('bad'), (NULL), ('33') t(x)",
-            )?;
-            let expected = if panic {
-                [Some("32.0"), None, None, None]
-            } else {
-                [Some("32.0"), None, None, Some("33.0")]
-            };
-            assert_eq!(rows, expected.map(|row| row.map(str::to_string)), "panic: {panic}");
-
-            let rows = query_strings(&conn, "SELECT TRY_CAST('[32,bad]' AS TEMPERATURE[])::VARCHAR")?;
-            assert_eq!(rows, [Some("[32.0, NULL]".to_string())], "panic: {panic}");
-
-            if !panic {
-                let error = query_strings(&conn, "SELECT CAST(x AS TEMPERATURE) FROM VALUES ('bad') t(x)").unwrap_err();
-                assert!(error.message.contains("invalid temperature"), "{error}");
-            }
-        }
-        Ok(())
-    }
-}
+mod tests;
